@@ -230,6 +230,11 @@ class ImapClient extends \MailSo\Net\NetClient
 		}
 		catch (Exceptions\NegativeResponseException $oException)
 		{
+			// Told apart so the user sees a server problem, keeps a "stay signed
+			// in" token, and does not land in the failed-login log
+			if ($oException->isTemporaryLoginFailure()) {
+				$this->writeLogException($oException, \LOG_ERR);
+			}
 			$this->writeLogException(new Exceptions\LoginBadCredentialsException($oException->GetResponses(), '', 0, $oException));
 		}
 
@@ -607,6 +612,9 @@ class ImapClient extends \MailSo\Net\NetClient
 		if (null === $sStringForEscape) {
 			return 'NIL';
 		}
+		// A quoted string cannot carry a line break or NUL: the server would
+		// read the rest as a new command. Refuse instead of sending it.
+		\MailSo\Base\Utils::RefuseLineBreaks($sStringForEscape);
 /*
 		// literal-string
 		$this->hasCapability('LITERAL+')

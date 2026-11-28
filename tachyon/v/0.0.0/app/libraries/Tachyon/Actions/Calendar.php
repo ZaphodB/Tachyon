@@ -125,11 +125,27 @@ trait Calendar
 				}
 			}
 		} else {
-			$oEvent->setVCalendar($this->vCalendarFromParams($oEvent->Uid, $sCalendarUuid, $oProvider));
+			$oSplitOff = null;
+			$oEvent->setVCalendar($this->vCalendarFromParams($oEvent->Uid, $sCalendarUuid, $oProvider, $oSplitOff));
 		}
 
 		try {
+			// "This and following": the new series goes first, so a failure
+			// leaves the old one as it was rather than cut short with no
+			// continuation; and if cutting it short fails, the new one goes again
+			if ($oSplitOff) {
+				$oNewEvent = new \Tachyon\Providers\Calendar\Classes\Event;
+				$oNewEvent->Uid = (string) \Tachyon\Providers\Calendar\EventEditor::master($oSplitOff)->UID;
+				$oNewEvent->setVCalendar($oSplitOff);
+				if (!$oProvider->EventSave($sCalendarUuid, $oNewEvent)) {
+					throw new ClientException(\Tachyon\Notifications::CantSaveMessage, null,
+						'The calendar server rejected the event');
+				}
+			}
 			$bResult = $oProvider->EventSave($sCalendarUuid, $oEvent);
+			if (!$bResult && $oSplitOff) {
+				$oProvider->DeleteEvent($sCalendarUuid, $oNewEvent->Uid);
+			}
 		} catch (\ValueError $oException) {
 			throw new ClientException(\Tachyon\Notifications::CantSaveMessage, $oException, $oException->getMessage());
 		}
@@ -217,6 +233,360 @@ trait Calendar
 		return $this->TrueResponse(array(
 			'Imported' => $iImported,
 			'Failed' => \count($aFailed)
+		));
+	}
+
+	/**
+	 * The user's addresses, the order identities are listed in, so the one the
+	 * user put first answers when an invitation went to more than one of them.
+	 *
+	 * @return array<string, \Tachyon\Model\Identity> keyed by address
+	 */
+	private function invitationIdentities(\Tachyon\Model\Account $oAccount) : array
+	{
+		$aResult = array();
+		foreach ($this->GetIdentities($oAccount) as $oIdentity) {
+			$sEmail = \trim($oIdentity->Email());
+			if (\strlen($sEmail) && !isset($aResult[\strtolower($sEmail)])) {
+				$aResult[\strtolower($sEmail)] = $oIdentity;
+			}
+		}
+		return $aResult;
+	}
+
+	private function invitationFromParams() : \Tachyon\Providers\Calendar\Invitation
+	{
+		$oInvitation = \Tachyon\Providers\Calendar\Invitation::fromIcal((string) $this->GetActionParam('Ical', ''));
+		if (!$oInvitation) {
+			throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, null, 'Not an iCalendar event');
+		}
+		return $oInvitation;
+	}
+
+	/**
+	 * What an invitation in a mail is, and whether the user can answer it.
+	 * Works without the calendar: answering is mail, not storage.
+	 */
+	public function DoCalendarInvitation() : array
+	{
+		$oAccount = $this->getAccountFromToken();
+		$oInvitation = $this->invitationFromParams();
+		$aEmails = \array_keys($this->invitationIdentities($oAccount));
+		return $this->DefaultResponse($this->describeInvitation($oAccount, $oInvitation, $aEmails));
+	}
+
+	/**
+	 * The invitation, plus what the user's calendar holds of it: the copy an
+	 * earlier answer stored, and whether this mail is older than that copy.
+	 */
+	private function describeInvitation(\Tachyon\Model\Account $oAccount,
+		\Tachyon\Providers\Calendar\Invitation $oInvitation, array $aEmails) : array
+	{
+		$aInfo = $oInvitation->Describe($aEmails);
+		$oProvider = $this->CalendarProvider($oAccount);
+		$aStored = null;
+		$bOutdated = false;
+		if ($oProvider->IsActive() && \strlen($aInfo['Uid'])) {
+			try {
+				$aFound = $oProvider->FindEventByUid($aInfo['Uid']);
+			} catch (\Throwable $oException) {
+				$aFound = null;
+				\Tachyon\Util\Log::warning('Calendar', 'Invitation lookup failed: ' . $oException->getMessage());
+			}
+			$oStored = $aFound ? $aFound[1]->VCalendar() : null;
+			$oStoredInvitation = $oStored ? \Tachyon\Providers\Calendar\Invitation::fromVCalendar($oStored) : null;
+			if ($oStoredInvitation) {
+				// For one date of a series, the answer on that date: declined,
+				// it was taken out of the series
+				$iDate = $oInvitation->RecurrenceIds()[0] ?? null;
+				$aStored = array(
+					'Uuid' => $aFound[0]->Uuid,
+					'Name' => $aFound[0]->Name,
+					'Partstat' => null !== $iDate && $oStoredInvitation->IsExcluded($iDate)
+						? 'DECLINED' : $oStoredInvitation->PartstatOn($aEmails, $iDate),
+					'Sequence' => $oStoredInvitation->SequenceNumber()
+				);
+				// An update for one date carries that date's SEQUENCE, which says
+				// nothing against the series', so only a whole event is compared
+				$bOutdated = $oInvitation->HasMaster() && $oInvitation->SequenceNumber() < $aStored['Sequence'];
+			}
+		}
+		$aInfo['CanReply'] = $aInfo['CanReply'] && !$bOutdated;
+		$aInfo['Calendar'] = array(
+			'Active' => $oProvider->IsActive(),
+			'Stored' => $aStored,
+			'Outdated' => $bOutdated,
+			// Changed dates alone can only go into a series that is stored already
+			'CanStore' => $oInvitation->HasMaster() || null !== $aStored
+		);
+		return $aInfo;
+	}
+
+	/**
+	 * After an answer went out: keep the event in the calendar with that
+	 * answer. Accepting or a maybe stores it, in the calendar that already
+	 * holds it, else the one the user chose; declining takes it out.
+	 *
+	 * @return string an error to show, '' when done or nothing was to be done
+	 */
+	private function storeInvitationAnswer(\Tachyon\Model\Account $oAccount,
+		\Tachyon\Providers\Calendar\Invitation $oInvitation, string $sEmail, string $sPartstat) : string
+	{
+		$oProvider = $this->CalendarProvider($oAccount);
+		if (!$oProvider->IsActive()) {
+			return '';
+		}
+		try {
+			$sUid = $oInvitation->Describe(array($sEmail))['Uid'];
+			$aFound = $oProvider->FindEventByUid($sUid);
+			$oStored = $aFound ? $aFound[1]->VCalendar() : null;
+
+			if ('DECLINED' === $sPartstat) {
+				if (!$aFound) {
+					return '';
+				}
+				$oRest = $oStored ? $oInvitation->WithoutDates($oStored) : null;
+				if ($oRest) {
+					return $this->saveInvitationCopy($oProvider, $aFound[0]->Uuid, $sUid, $oRest);
+				}
+				return $oProvider->DeleteEvent($aFound[0]->Uuid, $sUid) ? '' : 'The calendar server refused to remove the event';
+			}
+
+			$sCalendarUuid = $aFound ? $aFound[0]->Uuid : (string) $this->GetActionParam('Calendar', '');
+			if (!\strlen($sCalendarUuid)) {
+				return '';
+			}
+			$oCopy = $oInvitation->StoredCopy($oStored, $sEmail, $sPartstat);
+			return $oCopy ? $this->saveInvitationCopy($oProvider, $sCalendarUuid, $sUid, $oCopy) : '';
+		} catch (\Throwable $oException) {
+			\Tachyon\Util\Log::warning('Calendar', 'Storing the answer failed: ' . $oException->getMessage());
+			return $oException->getMessage();
+		}
+	}
+
+	private function saveInvitationCopy(\Tachyon\Providers\Calendar $oProvider, string $sCalendarUuid,
+		string $sUid, \Sabre\VObject\Component\VCalendar $oVCalendar) : string
+	{
+		$oEvent = new \Tachyon\Providers\Calendar\Classes\Event;
+		$oEvent->Uid = $sUid;
+		$oEvent->setVCalendar($oVCalendar);
+		return $oProvider->EventSave($sCalendarUuid, $oEvent) ? '' : 'The calendar server rejected the event';
+	}
+
+	/**
+	 * Mail a METHOD:REPLY to the organizer from the identity that was invited
+	 * (RFC 6047 2.4). Subject and text come from the client, in the user's
+	 * language.
+	 */
+	private function sendInvitationReply(\Tachyon\Model\Account $oAccount, \Tachyon\Model\Identity $oIdentity,
+		string $sOrganizerEmail, string $sOrganizerName, \Sabre\VObject\Component\VCalendar $oReply,
+		string $sPartstat, string $sSummary) : void
+	{
+		$oMessage = new \MailSo\Mime\Message();
+		if ($this->Config()->Get('security', 'hide_x_mailer_header', true)) {
+			$oMessage->DoesNotAddDefaultXMailer();
+		}
+		$oMessage->SetFrom(new \MailSo\Mime\Email($oIdentity->Email(), $oIdentity->Name()));
+		$oFrom = $oMessage->GetFrom();
+		$oMessage->RegenerateMessageId($oFrom ? $oFrom->GetDomain() : '');
+		$oMessage->SetTo(new \MailSo\Mime\EmailCollection(array(
+			new \MailSo\Mime\Email($sOrganizerEmail, $sOrganizerName)
+		)));
+
+		$sSubject = \trim((string) $this->GetActionParam('Subject', ''));
+		$oMessage->SetSubject(\strlen($sSubject) ? $sSubject : \ucfirst(\strtolower($sPartstat)) . ': ' . $sSummary);
+
+		// RFC 6047 2.4: the calendar goes in text/calendar with the method
+		// repeated in the Content-Type; the text is for people whose client
+		// does not understand it
+		$oAlternative = new \MailSo\Mime\Part;
+		$oAlternative->Headers->AddByName(\MailSo\Mime\Enumerations\Header::CONTENT_TYPE, 'multipart/alternative');
+		$oAlternative->addPlain((string) $this->GetActionParam('Plain', ''));
+
+		$oCalendarPart = new \MailSo\Mime\Part;
+		$oCalendarPart->Headers->AddByName(\MailSo\Mime\Enumerations\Header::CONTENT_TYPE, 'text/calendar; charset=utf-8; method=REPLY');
+		$oCalendarPart->Headers->AddByName(\MailSo\Mime\Enumerations\Header::CONTENT_TRANSFER_ENCODING, 'quoted-printable');
+		$oCalendarPart->Body = \MailSo\Base\StreamWrappers\Binary::CreateStream(
+			\MailSo\Base\ResourceRegistry::CreateMemoryResourceFromString($oReply->serialize()),
+			'convert.quoted-printable-encode'
+		);
+		$oAlternative->SubParts->append($oCalendarPart);
+		$oMessage->SubParts->append($oAlternative);
+
+		$this->Plugins()->RunHook('filter.build-invitation-reply', array($oMessage, $oAccount, $oReply));
+
+		$rMessageStream = \MailSo\Base\ResourceRegistry::CreateMemoryResource();
+		$iMessageStreamSize = \MailSo\Base\Utils::WriteStream(
+			$oMessage->ToStream(true), $rMessageStream, 8192, true, true
+		);
+		if (false === $iMessageStreamSize) {
+			throw new ClientException(\Tachyon\Notifications::CantSendMessage);
+		}
+		try {
+			$this->smtpSendMessage($oAccount, $oMessage, $rMessageStream, $iMessageStreamSize, false);
+
+			// A copy goes to Sent as compose would put it: the identity's folder,
+			// else the account's as the client knows it. The answer has already
+			// gone out, so a failed copy is only logged
+			$sSentFolder = (string) $oIdentity->sSentFolder ?: (string) $this->GetActionParam('SentFolder', '');
+			if (\strlen($sSentFolder) && '__UNUSE__' !== $sSentFolder) {
+				try {
+					$this->initMailClientConnection();
+					\rewind($rMessageStream);
+					$this->Plugins()->RunHook('filter.send-message-stream',
+						array($oAccount, &$rMessageStream, &$iMessageStreamSize));
+					$this->ImapClient()->MessageAppendStream($sSentFolder, $rMessageStream, $iMessageStreamSize,
+						array(\MailSo\Imap\Enumerations\MessageFlag::SEEN));
+				} catch (\Throwable $oException) {
+					$this->logException($oException, \LOG_ERR);
+				}
+			}
+		} finally {
+			\is_resource($rMessageStream) && \fclose($rMessageStream);
+		}
+	}
+
+	/**
+	 * For the calendar's editor: whether the user is invited to this event,
+	 * and their answer on the date opened (RecurrenceId) or the series.
+	 */
+	public function DoCalendarEventInvitation() : array
+	{
+		$oAccount = $this->getAccountFromToken();
+		[$oInvitation, $sEmail, $iRecurrenceId] = $this->storedInvitationFromParams($oAccount, false);
+		return $this->DefaultResponse($oInvitation ? array(
+			'Invited' => true,
+			'Email' => $sEmail,
+			'Partstat' => $oInvitation->PartstatOn(array($sEmail), $iRecurrenceId),
+			'Organizer' => $oInvitation->OrganizerEmail()
+		) : array('Invited' => false));
+	}
+
+	/**
+	 * Answer, from the calendar, an invitation stored there: the series, or one
+	 * date of it (RecurrenceId). The reply goes out first, then the stored copy
+	 * is updated; declining one date takes it out of the calendar.
+	 */
+	public function DoCalendarEventAnswer() : array
+	{
+		$oAccount = $this->getAccountFromToken();
+		$sPartstat = \strtoupper((string) $this->GetActionParam('Partstat', ''));
+		if (!\in_array($sPartstat, \Tachyon\Providers\Calendar\Invitation::PARTSTATS, true)) {
+			throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, null, 'Unknown answer');
+		}
+		[$oInvitation, $sEmail, $iRecurrenceId, $oEvent, $oStored] = $this->storedInvitationFromParams($oAccount, true);
+
+		$oReply = $oInvitation->Reply($sEmail, $sPartstat, $iRecurrenceId);
+		if (!$oReply) {
+			throw new ClientException(\Tachyon\Notifications::CantSendMessage, null, 'No reply could be made');
+		}
+		$oOrganizer = $oInvitation->Organizer();
+		$oIdentity = $this->invitationIdentities($oAccount)[\strtolower($sEmail)];
+		$this->sendInvitationReply($oAccount, $oIdentity, $oInvitation->OrganizerEmail(),
+			isset($oOrganizer['CN']) ? (string) $oOrganizer['CN'] : '', $oReply, $sPartstat,
+			(string) ($this->GetActionParam('Summary', '') ?: ($oInvitation->Event()->SUMMARY ?? '')));
+
+		$sCalendarError = '';
+		try {
+			$oEvent->setVCalendar(\Tachyon\Providers\Calendar\Invitation::AnswerStored($oStored, $sEmail, $sPartstat, $iRecurrenceId));
+			$this->CalendarProvider($oAccount)->EventSave((string) $this->GetActionParam('Calendar', ''), $oEvent)
+				|| $sCalendarError = 'The calendar server rejected the event';
+		} catch (\Throwable $oException) {
+			$sCalendarError = $oException->getMessage();
+		}
+		return $this->TrueResponse(array('Partstat' => $sPartstat, 'CalendarError' => $sCalendarError));
+	}
+
+	/**
+	 * The stored event the editor names (Calendar, Uid, RecurrenceId), read as
+	 * an invitation to one of the user's addresses from someone else.
+	 *
+	 * @return array{0: ?\Tachyon\Providers\Calendar\Invitation, 1: string, 2: ?int, 3: ?\Tachyon\Providers\Calendar\Classes\Event, 4: ?\Sabre\VObject\Component\VCalendar}
+	 */
+	private function storedInvitationFromParams(\Tachyon\Model\Account $oAccount, bool $bRequired) : array
+	{
+		$oProvider = $this->CalendarProvider($oAccount);
+		$iRecurrenceId = (int) $this->GetActionParam('RecurrenceId', 0) ?: null;
+		$oEvent = $oProvider->IsActive() ? $oProvider->GetEventByUid(
+			(string) $this->GetActionParam('Calendar', ''), (string) $this->GetActionParam('Uid', '')) : null;
+		$oStored = $oEvent ? $oEvent->VCalendar() : null;
+		$oInvitation = $oStored ? \Tachyon\Providers\Calendar\Invitation::fromVCalendar($oStored) : null;
+		$aEmails = \array_keys($this->invitationIdentities($oAccount));
+		$aMatch = $oInvitation ? $oInvitation->FindAttendee($aEmails) : null;
+		if (!$aMatch || !\strlen($oInvitation->OrganizerEmail()) || $oInvitation->IsOrganizer($aEmails)) {
+			if ($bRequired) {
+				throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, null, 'Not an invitation to you');
+			}
+			return array(null, '', null, null, null);
+		}
+		return array($oInvitation, $aMatch[1], $iRecurrenceId, $oEvent, $oStored);
+	}
+
+	/**
+	 * A cancellation of an event the calendar holds: take it out, or only the
+	 * cancelled dates of a series.
+	 */
+	public function DoCalendarInvitationRemove() : array
+	{
+		$oAccount = $this->getAccountFromToken();
+		$oInvitation = $this->invitationFromParams();
+		$aEmails = \array_keys($this->invitationIdentities($oAccount));
+		if ('CANCEL' !== $oInvitation->Method()) {
+			throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, null, 'Not a cancellation');
+		}
+		$oProvider = $this->CalendarProvider($oAccount);
+		$sUid = $oInvitation->Describe($aEmails)['Uid'];
+		$aFound = $oProvider->IsActive() ? $oProvider->FindEventByUid($sUid) : null;
+		if ($aFound) {
+			$oStored = $aFound[1]->VCalendar();
+			$oRest = $oStored ? $oInvitation->WithoutDates($oStored) : null;
+			$sError = $oRest
+				? $this->saveInvitationCopy($oProvider, $aFound[0]->Uuid, $sUid, $oRest)
+				: ($oProvider->DeleteEvent($aFound[0]->Uuid, $sUid) ? '' : 'The calendar server refused to remove the event');
+			if (\strlen($sError)) {
+				throw new ClientException(\Tachyon\Notifications::CantSaveMessage, null, $sError);
+			}
+		}
+		return $this->DefaultResponse($this->describeInvitation($oAccount, $oInvitation, $aEmails));
+	}
+
+	/**
+	 * Answer an invitation: send the METHOD:REPLY to the organizer, from the
+	 * identity it was sent to.
+	 */
+	public function DoCalendarInvitationReply() : array
+	{
+		$oAccount = $this->getAccountFromToken();
+		$oInvitation = $this->invitationFromParams();
+		$sPartstat = \strtoupper((string) $this->GetActionParam('Partstat', ''));
+		if (!\in_array($sPartstat, \Tachyon\Providers\Calendar\Invitation::PARTSTATS, true)) {
+			throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, null, 'Unknown answer');
+		}
+
+		$aIdentities = $this->invitationIdentities($oAccount);
+		$aInfo = $this->describeInvitation($oAccount, $oInvitation, \array_keys($aIdentities));
+		if (empty($aInfo['CanReply'])) {
+			throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, null, 'This invitation cannot be answered');
+		}
+		$sEmail = $aInfo['Attendee']['Email'];
+		$oIdentity = $aIdentities[\strtolower($sEmail)];
+
+		$oReply = $oInvitation->Reply($sEmail, $sPartstat);
+		if (!$oReply) {
+			throw new ClientException(\Tachyon\Notifications::CantSendMessage, null, 'No reply could be made');
+		}
+
+		$this->sendInvitationReply($oAccount, $oIdentity, $aInfo['Organizer']['Email'], $aInfo['Organizer']['Name'],
+			$oReply, $sPartstat, $aInfo['Summary']);
+
+		// The answer has gone out whatever happens to the calendar copy, so a
+		// failure there is reported beside the success rather than instead of it
+		$sCalendarError = $this->storeInvitationAnswer($oAccount, $oInvitation, $sEmail, $sPartstat);
+
+		return $this->TrueResponse(array(
+			'Partstat' => $sPartstat,
+			'CalendarError' => $sCalendarError,
+			'Invitation' => $this->describeInvitation($oAccount, $oInvitation, \array_keys($aIdentities))
 		));
 	}
 
@@ -311,11 +681,39 @@ trait Calendar
 			return $this->FalseResponse();
 		}
 
+		$sCalendarUuid = (string) $this->GetActionParam('Calendar', '');
+		$sUid = (string) $this->GetActionParam('Uid', '');
+		$iRecurrenceId = (int) $this->GetActionParam('RecurrenceId', 0);
 		try {
-			$bResult = $oProvider->DeleteEvent(
-				(string) $this->GetActionParam('Calendar', ''),
-				(string) $this->GetActionParam('Uid', '')
-			);
+			if (0 < $iRecurrenceId) {
+				// One occurrence of a series: the series stays, without it
+				$oEvent = $oProvider->GetEventByUid($sCalendarUuid, $sUid);
+				$oVCalendar = $oEvent ? $oEvent->VCalendar() : null;
+				if (!$oVCalendar) {
+					throw new \ValueError('Unknown event');
+				}
+				$oVCalendar = clone $oVCalendar;
+				$bWhole = false;
+				try {
+					if ('following' === $this->GetActionParam('Scope', '')) {
+						// End the series before it; from the first on is all of it
+						$bWhole = null === \Tachyon\Providers\Calendar\EventEditor::splitAt(
+							$oVCalendar, $iRecurrenceId, \Tachyon\Util\UUID::generate());
+					} else {
+						\Tachyon\Providers\Calendar\EventEditor::excludeOccurrence($oVCalendar, $iRecurrenceId);
+					}
+				} catch (\InvalidArgumentException $oException) {
+					throw new \ValueError($oException->getMessage());
+				}
+				if ($bWhole) {
+					$bResult = $oProvider->DeleteEvent($sCalendarUuid, $sUid);
+				} else {
+					$oEvent->setVCalendar($oVCalendar);
+					$bResult = $oProvider->EventSave($sCalendarUuid, $oEvent);
+				}
+			} else {
+				$bResult = $oProvider->DeleteEvent($sCalendarUuid, $sUid);
+			}
 		} catch (\ValueError $oException) {
 			throw new ClientException(\Tachyon\Notifications::CantDeleteMessage, $oException, $oException->getMessage());
 		}
@@ -417,10 +815,12 @@ trait Calendar
 
 	/**
 	 * Builds an iCalendar body from plain fields, for a client that does not want
-	 * to compose one itself.
+	 * to compose one itself. An event that exists is edited in place, so what the
+	 * editor does not show (attendees, alarms, the exceptions of a series)
+	 * survives the save; see Providers\Calendar\EventEditor.
 	 */
 	private function vCalendarFromParams(string $sUid, string $sCalendarUuid,
-		\Tachyon\Providers\Calendar $oProvider) : \Sabre\VObject\Component\VCalendar
+		\Tachyon\Providers\Calendar $oProvider, ?\Sabre\VObject\Component\VCalendar &$oSplitOff = null) : \Sabre\VObject\Component\VCalendar
 	{
 		$iStart = (int) $this->GetActionParam('Start', 0);
 		$iEnd = (int) $this->GetActionParam('End', 0);
@@ -433,50 +833,67 @@ trait Calendar
 				'The event ends before it starts');
 		}
 
-		$bAllDay = !empty($this->GetActionParam('AllDay', 0));
-
+		// The zone a new event is written in: the calendar's own, else the
+		// browser's. Falling back to the server's (usually UTC) made a weekly
+		// 09:00 move by an hour at every change to or from summer time.
 		$oCalendar = $oProvider->GetCalendarByUuid($sCalendarUuid);
-		$sTimezone = $oCalendar && \strlen($oCalendar->Timezone)
-			? $oCalendar->Timezone
-			: (\date_default_timezone_get() ?: 'UTC');
-
-		try {
-			$oTimeZone = new \DateTimeZone($sTimezone);
-		} catch (\Throwable $oException) {
-			$oTimeZone = new \DateTimeZone('UTC');
+		$oTimeZone = null;
+		foreach (array($oCalendar ? $oCalendar->Timezone : '', (string) $this->GetActionParam('Timezone', ''),
+			\date_default_timezone_get()) as $sTimezone) {
+			if (\strlen($sTimezone)) {
+				try {
+					$oTimeZone = new \DateTimeZone($sTimezone);
+					break;
+				} catch (\Throwable $oException) {
+					// An unknown name, try the next
+				}
+			}
 		}
+		$oTimeZone = $oTimeZone ?: new \DateTimeZone('UTC');
 
-		$oVCalendar = new \Sabre\VObject\Component\VCalendar();
-		$oVEvent = $oVCalendar->add('VEVENT', array(
-			'UID' => $sUid,
-			'SUMMARY' => (string) $this->GetActionParam('Summary', ''),
-			'DTSTAMP' => new \DateTimeImmutable('now', new \DateTimeZone('UTC'))
-		));
-
-		$sDescription = (string) $this->GetActionParam('Description', '');
-		if (\strlen($sDescription)) {
-			$oVEvent->add('DESCRIPTION', $sDescription);
-		}
-		$sLocation = (string) $this->GetActionParam('Location', '');
-		if (\strlen($sLocation)) {
-			$oVEvent->add('LOCATION', $sLocation);
-		}
-
-		$oStart = (new \DateTimeImmutable('@' . $iStart))->setTimezone($oTimeZone);
-		$oEnd = (new \DateTimeImmutable('@' . $iEnd))->setTimezone($oTimeZone);
-
-		if ($bAllDay) {
-			// Date only, so the event cannot acquire a time through a conversion
-			$oVEvent->add('DTSTART', $oStart, array('VALUE' => 'DATE'));
-			$oVEvent->add('DTEND', $oEnd, array('VALUE' => 'DATE'));
+		$oExisting = $oProvider->GetEventByUid($sCalendarUuid, $sUid);
+		$oVCalendar = $oExisting ? $oExisting->VCalendar() : null;
+		if ($oVCalendar) {
+			$oVCalendar = clone $oVCalendar;
 		} else {
-			$oVEvent->add('DTSTART', $oStart);
-			$oVEvent->add('DTEND', $oEnd);
+			$oVCalendar = new \Sabre\VObject\Component\VCalendar();
+			$oVCalendar->add('VEVENT', array('UID' => $sUid));
 		}
 
-		$sRrule = \trim((string) $this->GetActionParam('Rrule', ''));
-		if (\strlen($sRrule)) {
-			$oVEvent->add('RRULE', $sRrule);
+		// Null leaves a field as stored: a drag sends only the times
+		$fText = function (string $sName) : ?string {
+			$mValue = $this->GetActionParam($sName, null);
+			return null === $mValue ? null : (string) $mValue;
+		};
+		$aFields = array(
+			'summary' => $fText('Summary'),
+			'location' => $fText('Location'),
+			'description' => $fText('Description'),
+			'start' => $iStart,
+			'end' => $iEnd,
+			'allDay' => !empty($this->GetActionParam('AllDay', 0)),
+			'rrule' => $fText('Rrule')
+		);
+		// One occurrence of a series, named by its original start
+		$iRecurrenceId = (int) $this->GetActionParam('RecurrenceId', 0);
+		try {
+			if (0 < $iRecurrenceId && !$oExisting) {
+				throw new \InvalidArgumentException('Unknown event');
+			}
+			$bFollowing = 0 < $iRecurrenceId && 'following' === $this->GetActionParam('Scope', '');
+			// From the first occurrence on is the whole series
+			$oSplitOff = $bFollowing ? \Tachyon\Providers\Calendar\EventEditor::splitAt(
+				$oVCalendar, $iRecurrenceId, \Tachyon\Util\UUID::generate()) : null;
+			if ($oSplitOff) {
+				\Tachyon\Providers\Calendar\EventEditor::apply($oSplitOff, $aFields, $oTimeZone);
+			} else if (0 < $iRecurrenceId && !$bFollowing) {
+				unset($aFields['rrule']);
+				\Tachyon\Providers\Calendar\EventEditor::applyOccurrence($oVCalendar, $iRecurrenceId, $aFields, $oTimeZone);
+			} else {
+				\Tachyon\Providers\Calendar\EventEditor::apply($oVCalendar, $aFields, $oTimeZone);
+			}
+		} catch (\InvalidArgumentException $oException) {
+			throw new ClientException(\Tachyon\Notifications::InvalidInputArgument, $oException, $oException->getMessage());
 		}
 
 		return $oVCalendar;

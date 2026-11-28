@@ -189,6 +189,9 @@ trait UserAuth
 		), \LOG_NOTICE, 'LOGIN');
 
 		if ($bMainAccount) {
+			// A new session for the new login, and the end of any earlier one,
+			// see Utils::RotateSessionToken()
+			Utils::RotateSessionToken($this->StorageProvider());
 			$this->StorageProvider()->Put($oAccount, StorageType::SESSION, Utils::GetSessionToken(), (string) \time());
 
 			// Must be here due to bug #1241
@@ -247,7 +250,7 @@ trait UserAuth
 	{
 		$this->getMainAccountFromToken($bThrowExceptionOnFalse);
 
-		if (false === $this->oAdditionalAuthAccount && isset($_COOKIE[self::AUTH_ADDITIONAL_TOKEN_KEY])) {
+		if (false === $this->oAdditionalAuthAccount && Cookies::has(self::AUTH_ADDITIONAL_TOKEN_KEY)) {
 			$aData = Cookies::getSecure(self::AUTH_ADDITIONAL_TOKEN_KEY);
 			if ($aData) {
 				$this->oAdditionalAuthAccount = AdditionalAccount::NewInstanceFromTokenArray(
@@ -282,7 +285,7 @@ trait UserAuth
 				$sToken = Utils::GetSessionToken(false);
 				if (!$sToken) {
 //					\MailSo\Base\Http::StatusHeader(401);
-					if (isset($_COOKIE[Utils::SESSION_TOKEN])) {
+					if (Cookies::has(Utils::SESSION_TOKEN)) {
 						\Tachyon\Util\Log::notice('TOKENS', 'SESSION_TOKEN invalid');
 					} else {
 						\Tachyon\Util\Log::notice('TOKENS', 'SESSION_TOKEN not set');
@@ -301,7 +304,7 @@ trait UserAuth
 						// a minute; 'true' is a session from before this and starts counting now.
 						$iIdle = \is_numeric($sTokenValue) ? \time() - (int) $sTokenValue : 60;
 						if ($sTokenValue && 60 <= $iIdle) {
-							$iAutoLogout = isset($_COOKIE[self::AUTH_SIGN_ME_TOKEN_KEY]) ? 0
+							$iAutoLogout = Cookies::has(self::AUTH_SIGN_ME_TOKEN_KEY) ? 0
 								: (int) $this->SettingsProvider()->Load($oMainAuthAccount)->GetConf('AutoLogout',
 									$this->Config()->Get('defaults', 'autologout', 30));
 							// Three minutes of grace: the stored time trails the last request by up
@@ -382,7 +385,7 @@ trait UserAuth
 		$sSignMeToken = Cookies::get(self::AUTH_SIGN_ME_TOKEN_KEY);
 		if ($sSignMeToken) {
 			\Tachyon\Util\Log::notice(self::AUTH_SIGN_ME_TOKEN_KEY, 'decrypt');
-			$aResult = \Tachyon\Util\Crypt::DecryptUrlSafe($sSignMeToken, 'signme');
+			$aResult = \Tachyon\Util\Crypt::DecryptUrlSafe($sSignMeToken, 'signme', true);
 			if (isset($aResult['e'], $aResult['u']) && \Tachyon\Util\UUID::isValid($aResult['u'])) {
 				if (!isset($aResult['c'])) {
 					$aResult['c'] = \array_key_last($aResult);
@@ -432,7 +435,7 @@ trait UserAuth
 					$aTokenData['c'],
 					\base64_decode($aTokenData['d']),
 					$sAuthToken
-				], 'signme');
+				], 'signme', true); // algorithm and nonce come from the cookie
 				if (!\is_array($aAccountHash)) {
 					throw new \RuntimeException('token decrypt failed');
 				}
@@ -448,6 +451,15 @@ trait UserAuth
 			catch (\Throwable $oException)
 			{
 				\Tachyon\Util\Log::warning(self::AUTH_SIGN_ME_TOKEN_KEY, $oException->getMessage());
+				// A mail server that could not be reached, or refused the login for a
+				// reason of its own (RFC 5530 UNAVAILABLE and the like), says nothing
+				// about the token.
+				// Clearing it here signed people out for good over a network blip, so it
+				// is kept and the next request signs in with it again.
+				if ($oException instanceof ClientException && \in_array($oException->getCode(),
+					[Notifications::ConnectionError, Notifications::MailServerError], true)) {
+					throw $oException;
+				}
 				$this->ClearSignMeData();
 			}
 		}
@@ -506,7 +518,13 @@ trait UserAuth
 			$oAccount->ImapConnectAndLogin($this->Plugins(), $oImapClient, $this->Config());
 		} catch (ClientException $oException) {
 			throw $oException;
-		} catch (\MailSo\Net\Exceptions\ConnectionException $oException) {
+		} catch (\MailSo\Net\Exceptions\ConnectionException
+			| \MailSo\Net\Exceptions\SocketReadException
+			| \MailSo\Net\Exceptions\SocketReadTimeoutException
+			| \MailSo\Net\Exceptions\SocketWriteException $oException) {
+			// The read and write failures are not ConnectionExceptions, so a connection
+			// dropped halfway through the login fell through to the catch-all below and
+			// was reported as AuthError, as if the password were wrong.
 			throw new ClientException(Notifications::ConnectionError, $oException);
 		} catch (\MailSo\Imap\Exceptions\LoginBadCredentialsException $oException) {
 			if ($bAuthLog) {
@@ -518,6 +536,10 @@ trait UserAuth
 			} else {
 				throw new ClientException(Notifications::AuthError, $oException);
 			}
+		} catch (\MailSo\Imap\Exceptions\NegativeResponseException $oException) {
+			// A refusal that is not about the credentials: Login() passes a
+			// temporary one on as it is (RFC 5530 UNAVAILABLE, INUSE, SERVERBUG)
+			throw new ClientException(Notifications::MailServerError, $oException);
 		} catch (\Throwable $oException) {
 			throw new ClientException(Notifications::AuthError, $oException);
 		}

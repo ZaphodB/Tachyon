@@ -44,11 +44,16 @@ class Utils
 		);
 	}
 
+	/**
+	 * Only used for cookies (smadmin, the mailto token), so the token comes
+	 * from the client: sodium only, where available (see Crypt::Decrypt()).
+	 */
 	public static function DecodeKeyValuesQ(string $sEncodedValues, string $sCustomKey = '') : array
 	{
 		return \Tachyon\Util\Crypt::DecryptUrlSafe(
 			$sEncodedValues,
-			\sha1(APP_SALT.$sCustomKey.'Q'.static::GetSessionToken(false))
+			\sha1(APP_SALT.$sCustomKey.'Q'.static::GetSessionToken(false)),
+			true
 		) ?: array();
 	}
 
@@ -66,6 +71,51 @@ class Utils
 		return \sha1('Session'.APP_SALT.$sToken.'Token'.APP_SALT);
 	}
 
+	/**
+	 * Start a new session cookie, at login: the login cookies' key hangs on
+	 * it (Cookies::setSecure()), so one that existed before the login, made by
+	 * the mailto flow or planted, must not carry on into the session. The
+	 * cookies encrypted with the session token are carried over: the mailto
+	 * token, which is read after the login, and an admin panel session open
+	 * in the same browser. The earlier session's server-side record is
+	 * cleared, so the earlier session ends here too.
+	 */
+	public static function RotateSessionToken(\Tachyon\Providers\Storage $oStorage) : void
+	{
+		// A login while an earlier session is still valid ends that session
+		// now. Its record would otherwise stay until GC, and FileStorage::Get()
+		// touches it on every read, so a copy of the old cookies would keep it
+		// alive. The old login cookie names the account the record lives
+		// under, which need not be the account logging in now.
+		$sOldToken = static::GetSessionToken(false);
+		if ($sOldToken) {
+			// Best effort: an unreadable old login cookie (a split cookie that
+			// lost a part, say) must not stop the login, which replaces it anyway
+			try {
+				$aOld = \Tachyon\Util\Cookies::getSecure(Actions::AUTH_SPEC_TOKEN_KEY);
+				$sOldEmail = \is_array($aOld) ? ($aOld['email'] ?? null) : null;
+				if (\is_string($sOldEmail) && \strlen($sOldEmail)) {
+					$oStorage->Clear($sOldEmail, \Tachyon\Providers\Storage\Enumerations\StorageType::SESSION, $sOldToken);
+				}
+			} catch (\Throwable $e) {
+				\Tachyon\Util\Log::warning('TOKENS', 'Could not end the earlier session: ' . $e->getMessage());
+			}
+		}
+
+		$aCarry = [];
+		foreach ([Actions::AUTH_MAILTO_TOKEN_KEY, 'smadmin'] as $sName) {
+			$sValue = \Tachyon\Util\Cookies::get($sName);
+			if (null !== $sValue && ($aValues = static::DecodeKeyValuesQ($sValue))) {
+				$aCarry[$sName] = $aValues;
+			}
+		}
+		\Tachyon\Util\Log::debug('TOKENS', 'New SESSION_TOKEN (login)');
+		\Tachyon\Util\Cookies::set(self::SESSION_TOKEN, \MailSo\Base\Utils::Sha1Rand(APP_SALT));
+		foreach ($aCarry as $sName => $aValues) {
+			\Tachyon\Util\Cookies::set($sName, static::EncodeKeyValuesQ($aValues));
+		}
+	}
+
 	public static function GetConnectionToken() : string
 	{
 		$oActions = \Tachyon\Api::Actions();
@@ -77,6 +127,11 @@ class Utils
 			}
 			return '1-' . \sha1(APP_SALT.$oAccount->Hash());
 		}
+		return self::browserToken();
+	}
+
+	private static function browserToken() : string
+	{
 		$sToken = \Tachyon\Util\Cookies::get(self::CONNECTION_TOKEN);
 		if (!$sToken) {
 			$sToken = \MailSo\Base\Utils::Sha1Rand(APP_SALT);
@@ -85,9 +140,15 @@ class Utils
 		return '0-' . \sha1('Connection'.APP_SALT.$sToken.'Token'.APP_SALT);
 	}
 
-	public static function GetCsrfToken() : string
+	/**
+	 * The admin panel's token leaves out the mail account. It shares the cookies
+	 * of a mail tab in the same browser, so logging in or out there, a session
+	 * ending, or a switch to another account changed the admin panel's token
+	 * under it, and its next request failed with InvalidToken (#212).
+	 */
+	public static function GetCsrfToken(bool $bAdmin = false) : string
 	{
-		return self::GetConnectionToken();
+		return $bAdmin ? self::browserToken() : self::GetConnectionToken();
 //		return \sha1('Csrf'.APP_SALT.self::GetConnectionToken().'Token'.APP_SALT);
 	}
 
@@ -155,9 +216,10 @@ class Utils
 
 	/**
 	 * $atomic writes beside the file and renames it into place, so a reader never
-	 * sees it half written: file_put_contents() empties the file first. Not the
-	 * default, because a rename cannot replace a file mounted on its own, which is
-	 * how Docker setups often provide application.ini.
+	 * sees it half written: file_put_contents() empties the file first. A rename
+	 * cannot replace a file mounted on its own, which is how Docker setups often
+	 * provide application.ini, so when the rename is refused the file is written
+	 * in place after all.
 	 */
 	public static function saveFile(string $filename, string $data, bool $atomic = false) : void
 	{
@@ -175,9 +237,11 @@ class Utils
 		}
 		\clearstatcache();
 		\chmod($filename, 0600);
-		if ($atomic && !\rename($filename, $target)) {
+		if ($atomic && !@\rename($filename, $target)) {
 			\unlink($filename);
-			throw new \RuntimeException('Failed to save file "'.$target.'"');
+			if (false === \file_put_contents($target, $data)) {
+				throw new \RuntimeException('Failed to save file "'.$target.'"');
+			}
 		}
 /*
 		try {

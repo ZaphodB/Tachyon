@@ -222,7 +222,12 @@ class PdoCalendar
 			'allDay' => !empty($aRow['all_day']),
 			'color' => $oCalendar->Color,
 			'readOnly' => $oCalendar->ReadOnly,
-			'recurring' => '' !== (string) $aRow['rrule']
+			'recurring' => '' !== (string) $aRow['rrule'],
+			// The editor works on the whole series, so it needs the rule and the
+			// series' own first start and end, not the occurrence that was clicked
+			'rrule' => (string) $aRow['rrule'],
+			'seriesStart' => (int) $aRow['dtstart'],
+			'seriesEnd' => (int) $aRow['dtend']
 		);
 
 		if ('' === (string) $aRow['rrule']) {
@@ -254,6 +259,17 @@ class PdoCalendar
 			$oWindowStart = (new \DateTimeImmutable)->setTimestamp($iStart);
 			$oWindowEnd = (new \DateTimeImmutable)->setTimestamp($iEnd);
 
+			// For a rule with COUNT, where each occurrence stands in it, so the
+			// editor can say how many are left from one on ("this and following")
+			$aIndex = array();
+			$oMaster = EventEditor::master($oVCalendar);
+			if ($oMaster && isset($oMaster->RRULE) && \str_contains(\strtoupper((string) $oMaster->RRULE), 'COUNT=')) {
+				$oRule = new \Sabre\VObject\Recur\RRuleIterator((string) $oMaster->RRULE, $oMaster->DTSTART->getDateTime());
+				for ($i = 1; $oRule->valid() && $i <= $this->iMaxOccurrences && $oRule->current() <= $oWindowEnd; ++$i, $oRule->next()) {
+					$aIndex[$oRule->current()->getTimestamp()] = $i;
+				}
+			}
+
 			$oIterator->fastForward($oWindowStart);
 
 			$iCount = 0;
@@ -266,11 +282,26 @@ class PdoCalendar
 				// Ask the iterator for the end rather than reusing a stored duration,
 				// since an overridden instance may be longer or shorter than the rest.
 				$oOccEnd = $oIterator->getDtEnd();
-				$aResult[] = $aBase + array(
+				// An occurrence changed on its own has its own title and place,
+				// and is named by its original start, which a move does not change
+				$oInstance = $oIterator->getEventObject();
+				$aResult[] = array(
 					'id' => $oEvent->Uid . '@' . $oOccStart->getTimestamp(),
 					'start' => $oOccStart->getTimestamp(),
-					'end' => $oOccEnd ? $oOccEnd->getTimestamp() : $oOccStart->getTimestamp()
-				);
+					'end' => $oOccEnd ? $oOccEnd->getTimestamp() : $oOccStart->getTimestamp(),
+					'title' => isset($oInstance->SUMMARY) ? (string) $oInstance->SUMMARY : '',
+					'location' => isset($oInstance->LOCATION) ? (string) $oInstance->LOCATION : '',
+					'description' => isset($oInstance->DESCRIPTION) ? (string) $oInstance->DESCRIPTION : '',
+					'allDay' => isset($oInstance->DTSTART) ? !$oInstance->DTSTART->hasTime() : $aBase['allDay'],
+					'recurrenceId' => $iRecurrenceId = isset($oInstance->{'RECURRENCE-ID'})
+						? $oInstance->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : $oOccStart->getTimestamp(),
+					'seriesIndex' => $aIndex[$iRecurrenceId] ?? 0,
+					// The series' own values, for the editor when it edits them all
+					'seriesTitle' => $aBase['title'],
+					'seriesLocation' => $aBase['location'],
+					'seriesDescription' => $aBase['description'],
+					'seriesAllDay' => $aBase['allDay']
+				) + $aBase;
 				++$iCount;
 				$oIterator->next();
 			}

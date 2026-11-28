@@ -8,6 +8,7 @@ import {
 	ComposeType,
 	ClientSideKeyNameMessageHeaderFullInfo,
 	ClientSideKeyNameMessageAttachmentControls,
+	ClientSideKeyNameInvitationCalendar,
 	FolderType,
 	MessageSetAction
 } from 'Common/EnumsUser';
@@ -59,7 +60,6 @@ import { horizontalSwipe } from 'Common/Swipe';
 
 import { MessageModel } from 'Model/Message';
 
-import { messageViewMenuItems, messageViewToolbarButtons } from 'Common/Plugins';
 import { showScreenPopup } from 'Knoin/Knoin';
 import { OpenPgpImportPopupView } from 'View/Popup/OpenPgpImport';
 import { GnuPGUserStore } from 'Stores/User/GnuPG';
@@ -156,11 +156,42 @@ export class MailMessageView extends AbstractViewRight {
 			calendarImportAttachment: null,
 			calendarImportBusy: false,
 			calendarImportMessage: '',
-			calendarImportFailed: false
+			calendarImportFailed: false,
+			// An invitation (iTIP REQUEST) in the open message, as the server
+			// read it, and the answer sent for it while the message is open
+			invitation: null,
+			invitationBusy: false,
+			invitationAnswer: '',
+			invitationMessage: '',
+			invitationFailed: false,
+			// Where a first answer stores the event, when there is a choice
+			invitationCalendar: ''
 		});
+
+		this.invitationCalendars = ko.observableArray();
 
 		this.calendarImportChoices = ko.observableArray();
 		this.capaCalendar = SettingsCapa('Calendar');
+
+		// The calendar part as it was downloaded, sent back with the answer so
+		// the server builds the REPLY from what the user saw, and the message it
+		// came from: the card must never answer for another message than the open one
+		this.invitationIcal = '';
+		this.invitationOwner = null;
+		this.invitationShown = ko.computed(() =>
+			!!this.invitation() && this.invitationOwner === currentMessage());
+		// The body, and with it the attachments, arrives after the message is set,
+		// and the list can be filled more than once for the same message
+		ko.computed(() =>
+			currentMessage()?.attachments().find(attachment =>
+				attachment.download && 'text/calendar' === attachment.mimeType.toLowerCase()) || null
+		).subscribe(attachment => {
+			const message = currentMessage();
+			if (message !== this.invitationLoadedFor?.[0] || attachment?.download !== this.invitationLoadedFor?.[1]) {
+				this.invitationLoadedFor = [message, attachment?.download];
+				this.loadInvitation(attachment, message);
+			}
+		});
 
 		this.moveAction = moveAction;
 
@@ -174,10 +205,6 @@ export class MailMessageView extends AbstractViewRight {
 		this.isSpamFolder = MessagelistUserStore.isSpamFolder;
 
 		this.message = currentMessage;
-		// Where a plugin puts its own menu item, see rl.addMessageViewMenuItem()
-		this.pluginMenuItems = messageViewMenuItems;
-		// And its own toolbar button, see rl.addMessageViewToolbarButton()
-		this.pluginToolbarButtons = messageViewToolbarButtons;
 		this.messageLoadingThrottle = MessageUserStore.loading;
 		this.messageError = MessageUserStore.error;
 
@@ -763,6 +790,176 @@ export class MailMessageView extends AbstractViewRight {
 	calendarImportError(text) {
 		this.calendarImportFailed(true);
 		this.calendarImportMessage(text);
+	}
+
+	/**
+	 * Ask the server what the invitation in a message is. Like the import, the
+	 * file goes to the server as it arrived, and the server does the reading.
+	 */
+	loadInvitation(attachment, message) {
+		const token = {};
+		this.invitationToken = token;
+		this.invitation(null);
+		this.invitationIcal = '';
+		this.invitationOwner = null;
+		this.invitationAnswer('');
+		this.invitationMessage('');
+		this.invitationFailed(false);
+		this.invitationCalendars([]);
+		attachment && rl.fetch(attachment.linkDownload())
+			.then(response => response.ok ? response.text() : Promise.reject(new Error('download')))
+			.then(ical => new Promise((resolve, reject) =>
+				Remote.request('CalendarInvitation',
+					(iError, data) => iError ? reject(iError) : resolve([ical, data?.Result]),
+					{ Ical: ical }
+				)
+			))
+			.then(([ical, info]) => {
+				// Another message may have been opened while this one was read
+				if (token === this.invitationToken && info?.Method) {
+					this.invitationIcal = ical;
+					this.invitationOwner = message;
+					this.showInvitation(info, token);
+				}
+			})
+			// Not an invitation, or one the server cannot read: the attachment
+			// is still there to open or add to a calendar
+			.catch(() => 0);
+	}
+
+	/**
+	 * Show what the server said, with the answer the calendar already holds
+	 * marked, and the calendars a first answer could go into.
+	 */
+	showInvitation(info, token) {
+		const calendar = info.Calendar || {},
+			stored = calendar.Stored?.Partstat;
+		this.invitation(info);
+		this.invitationCalendars([]);
+		this.invitationAnswer(['ACCEPTED', 'TENTATIVE', 'DECLINED'].includes(stored) ? stored : '');
+		if (calendar.Active && !calendar.Stored && calendar.CanStore && info.CanReply) {
+			CalendarUserStore.fetchCalendars((iError, calendars) => {
+				if (!iError && token === this.invitationToken) {
+					// The calendar the last answer went into, while it can still take one
+					const writable = calendars.filter(cal => !cal.readOnly),
+						last = Local.get(ClientSideKeyNameInvitationCalendar);
+					this.invitationCalendars(writable);
+					this.invitationCalendar((writable.find(cal => cal.uuid === last) || writable[0])?.uuid || '');
+				}
+			});
+		}
+	}
+
+	invitationStoredText() {
+		const stored = this.invitation()?.Calendar?.Stored;
+		if (!stored) {
+			return '';
+		}
+		return i18n(['ACCEPTED', 'TENTATIVE', 'DECLINED'].includes(stored.Partstat)
+			? 'CALENDAR/INVITATION_IN_CALENDAR_' + stored.Partstat
+			: 'CALENDAR/INVITATION_IN_CALENDAR', { CALENDAR: stored.Name });
+	}
+
+	/**
+	 * A cancellation: take the event, or the cancelled dates, out of the calendar
+	 */
+	removeInvitationEvent() {
+		if (!this.invitationShown() || this.invitationBusy()) {
+			return;
+		}
+		const token = this.invitationToken;
+		this.invitationBusy(true);
+		Remote.request('CalendarInvitationRemove', (iError, data) => {
+			this.invitationBusy(false);
+			if (token !== this.invitationToken) {
+				return;
+			}
+			if (iError) {
+				this.invitationFailed(true);
+				this.invitationMessage(getNotification(iError));
+			} else {
+				data?.Result?.Method && this.showInvitation(data.Result, token);
+				this.invitationFailed(false);
+				this.invitationMessage(i18n('CALENDAR/INVITATION_REMOVED'));
+				CalendarUserStore.synced(Date.now());
+			}
+		}, { Ical: this.invitationIcal });
+	}
+
+	invitationWhen() {
+		const info = this.invitation();
+		if (!info?.Start) {
+			return '';
+		}
+		const start = new Date(info.Start * 1000);
+		if (info.AllDay) {
+			// Dates without a time come as midnight UTC, and DTEND is the day after
+			const options = { dateStyle: 'full', timeZone: 'UTC' },
+				last = new Date(Math.max(info.Start, (info.End || info.Start) - 86400) * 1000);
+			return last > start
+				? start.format(options) + ' - ' + last.format(options)
+				: start.format(options);
+		}
+		const end = new Date((info.End || info.Start) * 1000),
+			sameDay = start.toDateString() === end.toDateString();
+		return start.format({ dateStyle: 'full', timeStyle: 'short' })
+			+ (info.End > info.Start
+				? ' - ' + end.format(sameDay ? { timeStyle: 'short' } : { dateStyle: 'full', timeStyle: 'short' })
+				: '');
+	}
+
+	invitationOrganizer() {
+		const organizer = this.invitation()?.Organizer;
+		return organizer
+			? (organizer.Name ? organizer.Name + ' <' + organizer.Email + '>' : organizer.Email)
+			: '';
+	}
+
+	/**
+	 * Send the answer to the organizer. Subject and text are written here, in the
+	 * user's language; the server adds the calendar part that clients act on.
+	 */
+	answerInvitation(partstat) {
+		const info = this.invitation();
+		if (!info?.CanReply || !this.invitationShown() || this.invitationBusy()) {
+			return;
+		}
+		const params = { SUMMARY: info.Summary || '', EMAIL: info.Attendee?.Email || '' },
+			token = this.invitationToken,
+			calendar = this.invitationCalendar();
+		this.invitationBusy(true);
+		this.invitationMessage('');
+		this.invitationFailed(false);
+		Remote.request('CalendarInvitationReply', (iError, data) => {
+			this.invitationBusy(false);
+			// Another message was opened meanwhile: the answer went out, but this
+			// card is not its card any more
+			if (token !== this.invitationToken) {
+				return;
+			}
+			if (iError) {
+				this.invitationFailed(true);
+				this.invitationMessage(getNotification(iError));
+			} else {
+				// Read again from what the calendar now holds: after a decline
+				// took the event out, the next answer needs a calendar to go to
+				data?.Invitation?.Method && this.showInvitation(data.Invitation, token);
+				this.invitationAnswer(partstat);
+				// The answer went out either way; the calendar copy is reported apart
+				this.invitationFailed(!!data?.CalendarError);
+				this.invitationMessage(i18n('CALENDAR/INVITATION_SENT_' + partstat, params)
+					+ (data?.CalendarError ? ' ' + i18n('CALENDAR/INVITATION_NOT_STORED', { ERROR: data.CalendarError }) : ''));
+				calendar && !data?.CalendarError && Local.set(ClientSideKeyNameInvitationCalendar, calendar);
+				info.Calendar?.Active && CalendarUserStore.synced(Date.now());
+			}
+		}, {
+			Ical: this.invitationIcal,
+			Calendar: calendar,
+			Partstat: partstat,
+			Subject: i18n('CALENDAR/INVITATION_SUBJECT_' + partstat, params),
+			Plain: i18n('CALENDAR/INVITATION_TEXT_' + partstat, params),
+			SentFolder: FolderUserStore.sentFolder()
+		});
 	}
 
 	/**

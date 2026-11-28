@@ -77,6 +77,11 @@ trait Messages
 						break;
 				}
 			}
+			// Fetch items are atoms and sections; a line break would end the
+			// command early (callers build sections from part numbers)
+			foreach ($aFetchItems as $sFetchItem) {
+				\MailSo\Base\Utils::RefuseLineBreaks($sFetchItem);
+			}
 			if ($this->hasCapability('OBJECTID')) {
 				$aFetchItems[] = FetchType::EMAILID;
 				$aFetchItems[] = FetchType::THREADID;
@@ -367,6 +372,14 @@ trait Messages
 	{
 		if (!\count($oRange) || !\count($aInputStoreItems)) {
 			return null;
+		}
+
+		// Flags and keywords are IMAP atoms: no spaces, controls or atom-specials.
+		// The backslash of a system flag (\Seen) is allowed.
+		foreach ($aInputStoreItems as $sItem) {
+			if (\preg_match('/[\x00-\x20\x7f(){%*"\]]/', (string) $sItem)) {
+				throw new \InvalidArgumentException('Invalid flag or keyword');
+			}
 		}
 
 		/**
