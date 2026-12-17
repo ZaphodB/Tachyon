@@ -132,6 +132,17 @@ const
 //			.replace(/mso-[^:;]+:[^;]+/gi, '')
 	,
 
+	// A <style> block skips the remote content consent that style attributes go
+	// through, so a url() in it would load without asking: directly when remote
+	// images are allowed by the CSP, else relative to this origin through
+	// ?/ProxyExternal. Drop every declaration that loads something, except an
+	// inline data:image/ one. A backslash before "(" may be a CSS escape
+	// spelling "url", so such declarations go too.
+	dropCSSUrls = rules => rules
+		.replace(/[^;{}]*\\[^;{}]*\([^;{}]*;?/g, '')
+		.replace(new RegExp(String.raw`[^;{}]*\b(?:url|image|image-set|cross-fade|element|src)\s*\(`
+			+ String.raw`(?!\s*['"]?\s*data:image\/)[^)]*\)[^;{}]*;?`, 'gi'), ''),
+
 	/*
 		Parses given css string, and returns css object
 		keys as selectors and values are css rules
@@ -205,7 +216,7 @@ const
 					// ignores @import, @keyframe, @font-face statements
 					css.push({
 						selector: selector,
-						rules: cleanCSS(arr[4])
+						rules: dropCSSUrls(cleanCSS(arr[4]))
 					});
 				}
 			}
@@ -881,19 +892,24 @@ export const
 
 		tmpl.innerHTML = aText.join('\n')
 			// .replace(/~~~\/blockquote~~~\n~~~blockquote~~~/g, '\n')
-			.replace(/&/g, '&amp;')
-			.replace(/>/g, '&gt;')
-			.replace(/</g, '&lt;')
+			// The quote too: a URL or address in the text goes into href="",
+			// and one with a quote in it would close that and add attributes
+			.replace(/[&<>"]/g, m => htmlmap[m])
 			.replace(urlRegExp, (...m) => {
-				let url = m[0];
+				let url = m[0].replace(/&(amp|lt|gt|quot);/g, (e, n) => ({ amp: '&', lt: '<', gt: '>', quot: '"' })[n]),
+					tail = '';
 				// Strip trailing unmatched closing brackets (e.g. URL wrapped in parentheses)
 				for (const [open, close] of [['(', ')'], ['[', ']'], ['<', '>']]) {
 					while (url.endsWith(close) && (url.split(open).length - 1) < (url.split(close).length - 1)) {
 						url = url.slice(0, -1);
+						tail = close + tail;
 					}
 				}
-				url = stripTracking(url);
-				return `<a href="${url}" target="_blank">${url}</a>`;
+				// stripTracking() may decode the real target out of the URL, and
+				// that can hold anything, so it is encoded, and only http(s) links
+				const clean = stripTracking(url);
+				url = encodeHtml(/^https?:\/\//i.test(clean) ? clean : url);
+				return `<a href="${url}" target="_blank">${url}</a>` + encodeHtml(tail);
 			})
 			.replace(email, '$1<a href="mailto:$2">$2</a>')
 			.replace(tel, '<a href="$1">$1</a>')

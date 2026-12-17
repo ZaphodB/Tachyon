@@ -23,11 +23,13 @@ trait UserAuth
 
 	public function DoResealCryptKey() : array
 	{
-		return $this->DefaultResponse(
-			$this->getMainAccountFromToken()->resealCryptKey(
-				new SensitiveString($this->GetActionParam('passphrase', ''))
-			)
+		$oMainAccount = $this->getMainAccountFromToken();
+		$bResult = $oMainAccount->resealCryptKey(
+			new SensitiveString($this->GetActionParam('passphrase', ''))
 		);
+		// The login cookie carries the CryptKey: it was missing while locked
+		$bResult && $this->SetAuthToken($oMainAccount);
+		return $this->DefaultResponse($bResult);
 	}
 
 	/**
@@ -189,6 +191,8 @@ trait UserAuth
 		), \LOG_NOTICE, 'LOGIN');
 
 		if ($bMainAccount) {
+			// The password is proven now, which is what the move checks with
+			$oAccount->migrateLegacyStorage();
 			// A new session for the new login, and the end of any earlier one,
 			// see Utils::RotateSessionToken()
 			Utils::RotateSessionToken($this->StorageProvider());
@@ -318,8 +322,15 @@ trait UserAuth
 						}
 						if ($sTokenValue) {
 							$this->oMainAuthAccount = $oMainAuthAccount;
+							// A session from before the login cookie carried the
+							// CryptKey: open it now, before anything reads data it
+							// encrypts. Opening it can replace the key and re-encrypt
+							// that data, and a reader holding the copy from before
+							// found it unreadable: the first account switch after the
+							// update to 4.8.1 asked for the password again (#246).
+							\array_key_exists('cryptkey', $aData) || $this->SetAuthToken($oMainAuthAccount);
 						} else {
-							$this->StorageProvider()->Clear($oMainAuthAccount, StorageType::SESSION, $sToken);
+							Utils::ClearSession($this->StorageProvider(), $oMainAuthAccount, $sToken);
 							\Tachyon\Util\Log::notice('TOKENS', 'SESSION_TOKEN value invalid: ' . \get_debug_type($sTokenValue));
 						}
 					} else {
@@ -367,7 +378,7 @@ trait UserAuth
 	public function SetAuthToken(MainAccount $oAccount): void
 	{
 		$this->SetMainAuthAccount($oAccount);
-		Cookies::setSecure(self::AUTH_SPEC_TOKEN_KEY, $oAccount);
+		Cookies::setSecure(self::AUTH_SPEC_TOKEN_KEY, $oAccount->tokenArray());
 	}
 
 	public function SetAdditionalAuthToken(?AdditionalAccount $oAccount): void
@@ -496,7 +507,7 @@ trait UserAuth
 			$sSessionToken = Utils::GetSessionToken(false);
 			$oMainAccount = $this->getMainAccountFromToken(false);
 			if ($sSessionToken && $oMainAccount) {
-				$this->StorageProvider()->Clear($oMainAccount, StorageType::SESSION, $sSessionToken);
+				Utils::ClearSession($this->StorageProvider(), $oMainAccount, $sSessionToken);
 			}
 			Cookies::clear(Utils::SESSION_TOKEN);
 		}

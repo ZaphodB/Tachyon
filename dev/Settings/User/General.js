@@ -112,6 +112,8 @@ export class UserSettingsGeneral extends AbstractViewSettings {
 		 'allowDraftAutosave', 'undoSendDelay',
 		 'hideDeleted', 'listInlineAttachments', 'simpleAttachmentsList', 'collapseBlockquotes',
 		 'useCheckboxesInList', 'listGrouped', 'messageListPreviewLines', 'replySameFolder', 'allowSpellcheck',
+		 'replyFromAlias',
+		 'listShowEmail', 'listShowAuth', 'listShowSpam',
 		 'messageReadAuto', 'showNextMessage', 'messageNewWindow', 'markdown'
 		].forEach(name => this[name] = SettingsUserStore[name]);
 
@@ -200,6 +202,8 @@ export class UserSettingsGeneral extends AbstractViewSettings {
 			'UndoSendDelay',
 			'HideDeleted', 'ListInlineAttachments', 'simpleAttachmentsList', 'CollapseBlockquotes',
 			'UseCheckboxesInList', 'listGrouped', 'messageListPreviewLines', 'ReplySameFolder', 'allowSpellcheck',
+			'ReplyFromAlias',
+			'listShowEmail', 'listShowAuth', 'listShowSpam',
 			'messageReadAuto', 'showNextMessage', 'messageNewWindow', 'markdown',
 			'DesktopNotifications', 'SoundNotification']);
 

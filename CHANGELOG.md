@@ -1,3 +1,91 @@
+## 4.8.3 - 2026-12-10
+
+Third release today, and the coffee machine has filed a complaint. @Alphix came back with three more holes, two of them already public through SnappyMail: the GnuPG actions let any logged-in user slip gpg an option of their choice, and proxy-auth believed the `Remote-User` header from anyone who sent one, because its safety check read a setting that does not exist. The third turned a backup restore into a way to install PHP of your own.
+
+There is also the less dramatic matter of 4.8.1's new key asking people to type their additional account passwords again. Nothing was lost, the key just got replaced in the middle of the first account switch. It now gets replaced before anything looks.
+
+### Before you update
+- **proxy-auth takes the user header only from the proxy.** "Check Proxy" now works and is on, and it compares the connecting address with "Proxy IPNet" (default `10.1.0.0/24`). Set that to your proxy's address, for Docker the proxy container's network, or header logins fall back to the login form. Turn the check off only when nothing but the proxy can reach Tachyon
+- **A backup restore leaves out the plugins.** Install them again from Extensions after a restore; their settings come back with the backup
+
+### Security
+- **gpg options from the browser.** Key IDs (export, delete) and the name and address of a new key went to gpg without a `--`, so a value starting with `--` was read as an option, one per request, for any logged-in user. With `--attribute-file` that wrote bytes of the user's choosing to any file the PHP user can write. Every value now comes after `--`, export and delete take only hex key IDs, and so does the key backup, where the ID becomes part of a file name. Public as item 2 of SnappyMail GHSA-q76m-wrw4-pc7q. By @Alphix (#243)
+- **proxy-auth: login as anyone** for whoever reached Tachyon other than through the authenticating proxy, or through a proxy that passed a client's `Remote-User` on. The check read `proxy_check` where the setting is `check_proxy`, and had it run, it would have trusted X-Forwarded-For. It now checks the connecting address against "Proxy IPNet" (IPv4 and IPv6, CIDR), an empty header logs nobody in, and refusals are logged. proxy-auth 0.6. By @Alphix (#240)
+- **backup: plugin code in a restore.** A restore unpacked `plugins/` along with the configuration that enables them, so the admin password was enough to run any PHP on the server, where plugin code otherwise comes only from the signed repository. backup 1.5. By @Alphix (#244)
+
+### Fixed
+- After the update to 4.8.1, the first switch to an additional account asked for its password again, in sessions started before the update. The new key replaced the old one while the switch was running, and the switch checked the passwords it had read just before. CardDAV and CalDAV sync could miss their password once the same way. The key is now replaced as soon as such a session is recognised. Reported by @codiflow and @ivnmad (#246)
+- CardDAV sync with the account URL (or `account URL|book name`) instead of the address book's own URL found an empty book on Radicale and other servers that list their books under the account, so discovery and the name never got a say. Reported by @Cricx (#236)
+- A deprecation notice from Calendar::jsonSerialize() on every sync. Reported by @Cricx (#236)
+- phishing-guard took file names like `SECURITY.md` for domains, counted a router's own 192.168.x.x links as bare IP links, and raised the red flag for every newsletter whose links go through Brevo, Mailchimp and the like. Those links now get the amber warning, the list of services is a setting, and red warnings come first. phishing-guard 0.2. Reported by @codiflow (#233)
+
+### Changed
+- The message list shows DKIM, DMARC, SPF in the message view's order, lined up with the spam dot, with a bit of room between the icons. Asked for by @codiflow (#245)
+
+## 4.8.2 - 2026-12-10
+
+Update now, again. Yes, the same day. 4.8.1 had barely left the building when SnappyMail published the proof of concept for a hole we had looked for and missed: a sender with a name but no address got that name into the page as HTML, and from there into script. Opening the mail was enough. We had checked every sender name we could think of, as long as it came with an address. Lesson learned, encoding added.
+
+The second fix is for anyone running the login-autoconfig plugin, which would cheerfully look up the mail servers of any domain typed on the login form, before checking a password, and then keep whatever it found.
+
+### Before you update
+- **login-autoconfig looks up only the domains you list.** Its new Domains setting is empty by default, which means no lookups: new domains are no longer set up automatically until you add them (`example.com`, `*.example.org`, or `*` for any domain, which lets anyone who runs a mail server log in here). Existing domain configurations are kept; check the `domains/` folder for ones you did not create
+
+### Security
+- **HTML in a sender name without an address.** A From header with only a display name, brackets escaped with backslashes, put that name unencoded into the message view header and the reply and forward quotes. Knockout reads bindings from planted templates, so this ran script in the reader's session as soon as the message was opened. Reported by @the-djmaze (SnappyMail GHSA-63mh-fhjg-6288)
+- **login-autoconfig: unauthenticated SSRF and lasting mail server settings** ([GHSA-v4p2-47r6-wj2w](https://github.com/kimusan/Tachyon/security/advisories/GHSA-v4p2-47r6-wj2w)). For any domain typed on the login form, before a password was checked, the plugin fetched autoconfig and autodiscover URLs wherever the domain's DNS pointed, the server's own network included, and saved the servers it found as the domain's configuration. Lookups now happen only for listed domains, go to public addresses over https with same-host redirects, accept only mail servers on public addresses, and the configuration is dropped again unless a login with it works. The admin panel's lookup verifies certificates too. login-autoconfig 1.2. Reported and fixed by @Alphix
+
+## 4.8.1 - 2026-12-10
+
+Update now. The version number says "small patch", the Security section disagrees by about fifteen items, and one of them is critical: Tachyon downloaded plugins and core updates without checking who it was talking to, so anyone sitting between your server and GitHub could hand it a plugin of their own, and on Nextcloud it would install that without anyone clicking anything. Downloads now check the certificate and the release signature. Meanwhile @Alphix went through the code with a torch and a checklist, and the key that guards your stored passwords is now sealed with Argon2id instead of a single, rather lonely round of SHA-1.
+
+Not all of it is armour plating. The new phishing-guard plugin squints at senders whose domain is one letter off yours, the message list can show the sender's address, SPF/DKIM/DMARC and the spam score before you open anything, replies can come from the alias a mail was sent to, and VirusTotal moves in as a plugin.
+
+### Before you update
+- **Internal CardDAV and CalDAV servers have to be listed.** Sync now reaches public hosts only. If yours runs on localhost, the LAN or a Docker network, add it to `security.dav_allowed_hosts` (names, addresses or CIDR ranges), unless dav-autoconfig already points there
+- **Reverse proxies off loopback have to be listed** in `labs.http_trusted_proxies` for `http_client_ip_check_proxy`, set-remote-addr and add-x-originating-ip-header to read X-Forwarded-For. Otherwise every client is logged with the proxy's address, and fail2ban bans the proxy. Tachyon logs a warning once a day when it sees X-Forwarded-For from an address not on the list
+- Admin panel sessions now end after 30 minutes idle and 12 hours in all (`security.admin_session_idle`, `security.admin_session_lifetime`), and every admin has to log in again after the update
+- OAuth2 users (login-gmail, login-o365, login-oauth2) logged in from several browsers may have to log in again on all but one, when their stored key is replaced
+- A user whose login has `+ & : | ? * < > " [ ] / \` in it gets a storage folder of their own (see Security). Their settings move along when the old folder holds a key that only their password opens; otherwise they start with default settings once
+- `security.csp_report_only` replaces debug mode as the way to make the CSP report-only
+
+### Security
+- **Plugin and core downloads were not verified** ([GHSA-xhj7-xx2c-4hcv](https://github.com/kimusan/Tachyon/security/advisories/GHSA-xhj7-xx2c-4hcv)). The repository client skipped the TLS certificate check and unpacked whatever came back, and the signature in packages.json was read by nothing. Both clients now verify the peer, and an archive is kept only when its signature verifies against the Tachyon release key. Critical. Reported upstream by Jahn Kohlhas (SnappyMail GHSA-9cmw-3ghj-9q55)
+- **An admin could write a web shell through the log file name** ([GHSA-xhj7-xx2c-4hcv](https://github.com/kimusan/Tachyon/security/advisories/GHSA-xhj7-xx2c-4hcv)). Log folder and file name are both set in the admin panel, and the log holds request data. Log files now always end in .txt or .log and other dots become dashes. Same report
+- **Plain text messages could add attributes to links.** A URL or address with a quote in it closed the `href` and added an attribute of its own, such as a `style` that dresses the message up as something else. Quotes are now escaped, and the `)` or `>` after a link is no longer lost. Reported by @the-djmaze
+- **Two logins could share one storage folder.** Folder names turned `+ & :` and the like into `-`, so `alice+tag@` and `alice-tag@` got the same folder, settings, sessions and stored keys included. Names are now encoded one to one. An existing folder is moved to the new name only when its key opens with the login's own secret. Reported by @the-djmaze
+- **The CryptKey is sealed with Argon2id.** It protects additional account passwords, CardDAV and CalDAV passwords, PGP key backups and OAuth2 tokens, and was derived from the mail password with one SHA-1, so a copy of the data folder allowed cheap guessing. New keys are random, old ones are replaced at the next login and their data re-encrypted, and the seal is opened once per login. By @Alphix (#226)
+- **CardDAV and CalDAV sync could reach the server's own network**, with methods and bodies the user picks, and the sync test showed what came back. Sync now reaches public hosts only, connects to the address it checked (no DNS rebinding), and shows an HTTP status at most. The sync actions refuse when sync is off. By @Alphix (#228)
+- Admin panel sessions ran until the cache was cleaned, 48 hours or longer, and a password change left the other sessions running. By @Alphix (#228)
+- Proxied SVG images are sandboxed, debug mode no longer relaxes the CSP, the default CSP gets `form-action 'self'`, and attachment downloads are always application/octet-stream. By @Alphix (#228)
+- With "allow styles" on, a `<style>` block in a message could load a URL as soon as it was opened, without asking. By @Alphix (#228)
+- Uploads (attachments, contact import, background image) now need the CSRF token like every other request. By @Alphix (#228)
+- The contacts CSV export starts cells beginning with `=`, `+`, `-` or `@` with a `'`, so a sender's chosen display name can't become a spreadsheet formula. Phone numbers are left alone. By @Alphix (#228)
+- X-Forwarded-For was taken from anyone, so a password guesser could pick a new address per request and never get banned. It is now read only from trusted proxies, and Client-IP not at all. By @Alphix (#228)
+- login-external-sso compared the key with `==`, where `"1e3"` matched `"1000"`, and answered wrong keys at once. By @Alphix (#228)
+- ldap-login-mapping escapes the login in the LDAP filter, and no longer writes every login to syslog. By @Alphix (#228)
+- The image proxy answered a closed port differently from an open one, which made the server a port scanner for public hosts. Every failure is now the same 404
+
+### Added
+- **phishing-guard**, a new plugin with a banner above the message when the sender's name is another address, the domain uses punycode or looks like your own, Reply-To goes elsewhere, DMARC failed, or a link shows one domain and leads to another. Short links get a button that asks the server where they lead. Asked for by @codiflow (#233)
+- **Sender address, SPF/DKIM/DMARC and spam score in the message list**, three settings under General, off by default. Asked for by @codiflow (#233)
+- **Reply from the alias a message was delivered to**, per account and off by default. A reply comes from the To or Cc address on your domain that the delivery headers confirm. Asked for by @Quiwy (#192)
+- **VirusTotal**, a new plugin with check buttons on attachments and links, and inline reports with a free API key. By @master3395 (#227, #239)
+- A `messageView.attachment` plugin slot on each attachment of a message
+- The invitation card offers the calendar the last answer went into
+
+### Fixed
+- Typing `1. ` or `* ` in a table cell, say in a signature laid out as a table, made the text vanish and broke the table. Reported by @codiflow (#5)
+- Opening a message from a search with a space or non-Latin letters in it emptied the list. By @lavrentious (#229, #234)
+- A Nextcloud install that came from SnappyMail ran on SnappyMail's data folder, so both apps wrote the same files, and an update of a disabled SnappyMail could switch Tachyon to a fresh empty folder. Tachyon now copies it once to a folder of its own. Reported by @plinss (#231)
+- OAuth2 logins lost their token on the request after the login. By @Alphix (#228)
+- The contacts CSV export put the display name in Title; it now holds the name prefix, with the job title in Job Title. By @Alphix (#228)
+- Back from settings could show an empty message list
+
+### Changed
+- compact-composer 1.0.9 carries the table cell fix
+- Translations updated for German, Norwegian Bokmål, Polish and Russian
+
 ## 4.8.0 - 2026-11-24
 
 Update now. Somebody found out that the search box was also a command line, if you asked it nicely with a `%0D%0A`. A crafted link could make Tachyon whisper extra IMAP commands to your mail server as you: delete this, move that, copy everything somewhere it shouldn't go. Line breaks are now stopped at the door everywhere a value goes into an IMAP, ManageSieve or SMTP command. The Docker image moves to PHP 8.2.36 as well, because PHP had its own patch day on 19 November.

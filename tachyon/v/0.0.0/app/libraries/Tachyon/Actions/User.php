@@ -211,6 +211,9 @@ trait User
 		$this->setSettingsFromParams($oSettings, 'simpleAttachmentsList', 'bool');
 		$this->setSettingsFromParams($oSettings, 'listGrouped', 'bool');
 		$this->setSettingsFromParams($oSettings, 'messageListPreviewLines', 'int');
+		$this->setSettingsFromParams($oSettings, 'listShowEmail', 'bool');
+		$this->setSettingsFromParams($oSettings, 'listShowAuth', 'bool');
+		$this->setSettingsFromParams($oSettings, 'listShowSpam', 'bool');
 		$this->setSettingsFromParams($oSettings, 'ContactsAutosave', 'bool');
 		$this->setSettingsFromParams($oSettings, 'ContactsHideNoEmail', 'bool');
 		$this->setSettingsFromParams($oSettings, 'calendarWeekNumbers', 'bool');
@@ -240,6 +243,7 @@ trait User
 		$this->setSettingsFromParams($oSettingsLocal, 'UseThreads', 'bool');
 		$this->setSettingsFromParams($oSettingsLocal, 'threadAlgorithm', 'string');
 		$this->setSettingsFromParams($oSettingsLocal, 'ReplySameFolder', 'bool');
+		$this->setSettingsFromParams($oSettingsLocal, 'ReplyFromAlias', 'bool');
 		$this->setSettingsFromParams($oSettingsLocal, 'HideUnsubscribed', 'bool');
 		$this->setSettingsFromParams($oSettingsLocal, 'HideDeleted', 'bool');
 		$this->setSettingsFromParams($oSettingsLocal, 'UnhideKolabFolders', 'bool');
