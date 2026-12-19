@@ -386,7 +386,6 @@
     "TITLE_CREATE": "Створити скрипт",
     "TITLE_EDIT": "Редагувати скрипт",
     "BUTTON_ADD_FILTER": "Додати фільтр",
-    "BUTTON_RAW_SCRIPT": "Використати користувацький скрипт",
     "CAPABILITY_LABEL": "Можливості",
     "CHANGES_NEED_TO_BE_SAVED_DESC": "Ці зміни потрібно зберегти на сервері."
   },
@@ -548,7 +547,6 @@
     "HELP_DELETE_FOLDER": "Видалити папку",
     "HELP_SHOW_HIDE_FOLDER": "Відобразити/приховати папку",
     "HELP_CHECK_FOR_NEW_MESSAGES": "Перевірте наявність нових повідомлень",
-    "HIDE_UNSUBSCRIBED": "Приховати папки, на які не підписано",
     "UNHIDE_KOLAB_FOLDERS": "Показати папки Kolab",
     "TYPE_CALENDAR": "Календар",
     "TYPE_CONFIGURATION": "Конфігурація",

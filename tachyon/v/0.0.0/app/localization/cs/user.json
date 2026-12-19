@@ -435,7 +435,6 @@
 		"TITLE_CREATE": "Vytvořit skript",
 		"TITLE_EDIT": "Upravit skript",
 		"BUTTON_ADD_FILTER": "Přidat filtr",
-		"BUTTON_RAW_SCRIPT": "Použít vlastní uživatelský skript",
 		"CAPABILITY_LABEL": "Schopnost",
 		"CHANGES_NEED_TO_BE_SAVED_DESC": "Tyto změny musí být uloženy na server."
 	},
@@ -615,7 +614,6 @@
 		"HELP_DELETE_FOLDER": "Smazat složku",
 		"HELP_SHOW_HIDE_FOLDER": "Zobrazit/skrýt složku",
 		"HELP_CHECK_FOR_NEW_MESSAGES": "Kontrovat nové příchozí zprávy",
-		"HIDE_UNSUBSCRIBED": "Skrýt neodebírané složky",
 		"UNHIDE_KOLAB_FOLDERS": "Zobrazit Kolab složky",
 		"TYPE_CALENDAR": "Kalendář",
 		"TYPE_CONFIGURATION": "Konfigurace",

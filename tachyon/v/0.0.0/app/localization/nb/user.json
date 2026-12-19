@@ -449,7 +449,6 @@
 		"TITLE_CREATE": "Lag skript",
 		"TITLE_EDIT": "Rediger skript",
 		"BUTTON_ADD_FILTER": "Legg til filter",
-		"BUTTON_RAW_SCRIPT": "Bruk selvvalgt skript",
 		"CAPABILITY_LABEL": "Muligheter",
 		"CHANGES_NEED_TO_BE_SAVED_DESC": "Endringer må lagres på tjeneren."
 	},
@@ -635,7 +634,6 @@
 		"HELP_DELETE_FOLDER": "Slett mappe",
 		"HELP_SHOW_HIDE_FOLDER": "Vis/skjul mappe",
 		"HELP_CHECK_FOR_NEW_MESSAGES": "Se etter nye meldinger",
-		"HIDE_UNSUBSCRIBED": "Skjul mapper som bruker ikke abonnerer på",
 		"UNHIDE_KOLAB_FOLDERS": "Vis Kolab-mapper",
 		"TYPE_CALENDAR": "Kalender",
 		"TYPE_CONFIGURATION": "Oppsett",

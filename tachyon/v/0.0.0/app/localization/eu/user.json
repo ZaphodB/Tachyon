@@ -386,7 +386,6 @@
     "TITLE_CREATE": "Sortu Scripta",
     "TITLE_EDIT": "Editatu Scripta",
     "BUTTON_ADD_FILTER": "Gehitu iragazkia",
-    "BUTTON_RAW_SCRIPT": "Erabili erabiltzailearen script pertsonal bat",
     "CAPABILITY_LABEL": "Gaitasunak",
     "CHANGES_NEED_TO_BE_SAVED_DESC": "Aldaketa hauek zerbitzarian gorde behar dira."
   },
@@ -548,7 +547,6 @@
     "HELP_DELETE_FOLDER": "Ezabatu karpeta",
     "HELP_SHOW_HIDE_FOLDER": "Erakutsi/ezkutatu karpeta",
     "HELP_CHECK_FOR_NEW_MESSAGES": "Bilatu mezu berriak",
-    "HIDE_UNSUBSCRIBED": "Ezkutatu harpidetzik gabeko karpetak",
     "UNHIDE_KOLAB_FOLDERS": "Erakutsi Kolab karpetak",
     "TYPE_CALENDAR": "Egutegia",
     "TYPE_CONFIGURATION": "Ezarpenak",

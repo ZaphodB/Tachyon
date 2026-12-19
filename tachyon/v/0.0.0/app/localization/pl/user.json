@@ -449,7 +449,6 @@
 		"TITLE_CREATE": "Utwórz skrypt",
 		"TITLE_EDIT": "Edytuj skrypt",
 		"BUTTON_ADD_FILTER": "Dodaj filtr",
-		"BUTTON_RAW_SCRIPT": "Użyj własnego skryptu użytkownika",
 		"CAPABILITY_LABEL": "Możliwości",
 		"CHANGES_NEED_TO_BE_SAVED_DESC": "Zmiany te muszą zostać zapisane na serwerze."
 	},
@@ -635,7 +634,6 @@
 		"HELP_DELETE_FOLDER": "Usuń folder",
 		"HELP_SHOW_HIDE_FOLDER": "Pokaż/ukryj folder",
 		"HELP_CHECK_FOR_NEW_MESSAGES": "Sprawdź czy są nowe wiadomości",
-		"HIDE_UNSUBSCRIBED": "Ukryj niesubskrybowane foldery",
 		"UNHIDE_KOLAB_FOLDERS": "Pokaż foldery Kolab",
 		"TYPE_CALENDAR": "Kalendarz",
 		"TYPE_CONFIGURATION": "Konfiguracja",

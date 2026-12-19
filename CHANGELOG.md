@@ -1,3 +1,92 @@
+## 4.9.0 - unreleased
+
+### Before you update
+- **Outgoing HTTPS checks certificates.** The image proxy, avatars, HIBP, keyservers, reCAPTCHA, DeepL, phishing-guard, the Hestia and cPanel password drivers and the OAuth2 token exchange now refuse a server whose certificate no trusted CA vouches for. A panel or identity provider with a self-signed or private-CA certificate needs `[ssl] cafile` pointing at its CA or certificate. `[ssl] verify_certificate = Off` still works, but turns checking off for IMAP, SMTP and Sieve too
+- **`[ssl] cafile` and `capath` now apply to all outgoing HTTPS,** not only mail and DAV, and they replace the system's CAs. A file holding only a private CA breaks fetches from public hosts, so use a bundle that includes the system CAs
+- **The OAuth2 client always checks the provider's certificate,** even with `verify_certificate` off: against `[ssl] cafile`/`capath` when set, otherwise the system's CAs
+- **S/MIME certificates made with "Create self-signed" before this release** stay as they were, issued by the old shipped CA and marked as a CA. Create them again to get a real self-signed certificate
+- **Plugin JSON actions need a logged-in user,** or an admin session through the admin panel. A third-party plugin with an action that runs before login passes `true` as the new third argument of `addJsonHook()`. The bundled plugins need nothing
+- **Nextcloud and ownCloud log everyone out of Tachyon once** after the update, and log them in again where credentials are stored. The apps no longer set remember-me, whatever `login.sign_me_auto` says
+- **Contacts whose PHOTO is a URL show no photo.** The vCard keeps it
+- **login-o365 refuses an unverified email claim.** In work or school tenants, an `email` claim that differs from the sign-in name is refused unless the app registration adds the optional claim `xms_edov`. Tenants whose mail address differs from the UPN need that claim before they update. The new "Allowed tenants" setting accepts only the listed tenant IDs
+- **login-oauth2 refuses a userinfo answer with `email_verified: false`**
+- **login-override ignores a password in the IMAP mapping.** Users of a listed address log in with their own password, which the IMAP server checks; set it there if you relied on the mapping. The SMTP mapping is unchanged
+- **Address lists match whole and ignore case.** black-list, white-list, override-smtp-credentials, the change-password allowed addresses and wildcard domain names: `*@example.com` no longer matches `x@example.com.example.net`, so an entry that relied on matching part of an address needs a `*` there
+- **black-list and white-list check the account's final address,** after the default domain is added and login plugins have mapped it, and again when a session resumes, so listing an address ends its open sessions
+- **Caches start empty once** after the update, because cache keys now end with a hash of the exact address
+- **recaptcha counts failed logins per client address too,** not only per browser. Users behind one NAT or proxy share the count, so the captcha can show up for them sooner
+- **A CalDAV URL that names one calendar syncs only that calendar.** If you set such a URL and relied on getting every calendar, set the account's DAV address (for Nextcloud `https://cloud.example/remote.php/dav/`) instead. Otherwise the other calendars disappear from Tachyon at the next sync; they stay on the server
+- **Non-ASCII tags are written the way Thunderbird writes them** (`perch=c3=a9` for "perché") instead of in modified UTF-7. Both forms are read, and removing or searching a tag covers both, so tags set before keep working. Other clients that only know the old form show new tags garbled
+
+### Security
+- **No certificate checks on outgoing HTTPS.** HTTP requests skipped certificate checks by default, the bundled OAuth2 client skipped them unless given a certificate file, and the cPanel driver sent the old and new password without them. Anyone between Tachyon and those servers could read or change the traffic, including the OAuth2 client secret and tokens. They now follow the `[ssl]` section like mail does. change-password-cpanel 2.37. By @Alphix (#249)
+- **S/MIME: a CA key in the code tree.** "Create self-signed" signed every user's certificate with a CA whose private key shipped with Tachyon, so anyone could issue certificates under the same CA. The certificates are now signed with their own key and are not CAs; the CA certificate and key are gone. By @Alphix (#249)
+- **Nextcloud and ownCloud: the previous user's mailbox.** A Tachyon session outlived the Nextcloud session it was made in, so when that ran out, or the browser was closed without logging out, the next Nextcloud user on that browser got the previous user's mail. Tachyon now remembers whose session it is and ends anyone else's, the admin session included. By @Alphix (#254)
+- **Attendees could change your calendar.** Anyone who knew an event's UID, every attendee for a start, could send an update or cancellation that moved or removed the event. Only the stored event's organizer can now, and events you organise are left alone. By @Alphix (#254)
+- **Plugin JSON actions without a login.** Core never checked for a session before running a plugin's JSON action, so deepl-translate, for one, could be used anonymously on the install's DeepL key. By @Alphix (#254)
+- **Named elements in messages.** An `<img name="createElement">` in a mail hid `document.createElement` from the app while the message was shown. Names in messages now get a `msg-` prefix. By @Alphix (#254)
+- **Contact photos from anywhere.** A PHOTO URL in a vCard, imported or synced from someone else's address book, loaded from wherever it pointed when the contact was opened, without the consent remote content in mail needs. Only photos inside the vCard are shown now. By @Alphix (#254)
+- **login-override: any password for a listed address.** A password in the IMAP mapping replaced the one typed at login just before the IMAP login, the only place it is checked, so anyone who knew a listed address got in with any password. It is now ignored and logged. The email mapping, stored encrypted but read as stored, never matched once saved and now works. login-override 2.5. By @Alphix (#256)
+- **login-o365: someone else's address from any tenant ("nOAuth").** With a multi-tenant setting, any work or school tenant could put any address in the `email` claim and log in as it. login-o365 0.8. By @Alphix (#255)
+- **login-oauth2: unverified addresses.** An address the provider marked as not verified was taken as the login. login-oauth2 2.3. By @Alphix (#255)
+- **two-factor-auth: guesses in parallel.** Wrong codes sent at the same time counted as one, so the lockout no longer limited guessing. two-factor-auth 2.21.0. By @Alphix (#255)
+- **Address lists matched part of an address.** `*@example.com` also matched `x@example.com.example.net`, and `User@example.com` got past a black list listing `user@example.com`. black-list and white-list 2.3. By @Alphix (#255)
+- **poppassd: commands in a password.** A line break in the login or a password sent poppassd commands of the user's choosing. change-password-poppassd 2.37. By @Alphix (#255)
+- **change-password: LDAP DN injection and fast guessing.** A comma, plus or equals sign in a login or address named another entry than the user's own; the values are now escaped. A wrong current password now waits `login.fault_delay` seconds like a failed login. change-password 2.40. By @Alphix (#255)
+- **mail-templates: unclean template HTML.** A template is a message in a folder, so whoever could put one there wrote HTML that went into the composer as is. It is now cleaned like a received message. mail-templates 0.4. By @Alphix (#255)
+- **deepl-translate** asks for a session in every action, also on cores before 4.9.0. deepl-translate 0.5. By @Alphix (#255)
+- **GnuPG: links in the shared temp directory.** For a long storage path, Tachyon linked the user's GnuPG homedir from `<temp dir>/tachyon`, a directory another local user could create first. It is now used only when owned by the PHP user and closed to others, links pointing elsewhere are replaced, and otherwise the `~/.gnupg` fallback is used. By @Alphix (#249, #253)
+- **Fast password guessing outside the login form.** Only the login form waited `login.fault_delay` after a failed login. login-external, login-http, login-remote, login-cpanel, proxy-auth, the SSO login and adding an additional account answered at once. Every failed login now waits. By @Alphix (#257)
+- **recaptcha: dropping cookies skipped the captcha.** Failed logins were counted per browser token, a cookie, so a client without cookies never reached the limit. They now count per client address as well. recaptcha 2.17. By @Alphix (#257)
+- **Similar addresses shared a cache.** The cache drivers keep only letters, digits and underscores of an account's prefix, so `a.b@`, `a-b@` and `a_b@example.com` used one cache, including thread maps and search results. By @Alphix (#257)
+- **An additional account's own SMTP password was sent encrypted.** It was never decrypted when the account was loaded, so SMTP got the ciphertext, and it was not cleared when the HMAC did not match. By @Alphix (#257)
+- **OpenPGP.js: any listed signature counted as valid.** OpenPGP.js lists a signature whether or not it checks out, so a tampered message, or one signed with another key, showed as signed by the sender. This also applied when decrypting. By @Alphix (#261)
+- **Nextcloud and ownCloud: the saved login was not escaped** in the personal settings form, so a `"` in the email or password ended the attribute and the rest became markup. By @Alphix (#261)
+- **Autocrypt: any key from any sender.** Replying to a message imported the key in its Autocrypt header without asking, into the browser and the GnuPG keyring: a key for someone else's address, one with user IDs for other people, even a private key. A planted key then showed mail forged in another name as correctly signed, and its address went unescaped into the passphrase prompt. Only a public key for the sender's own address is imported now, only when the sender's domain signed the message with DKIM, and the prompt shows the address as text. With only GnuPG turned on, Autocrypt keys are no longer imported. By @Alphix (#272)
+
+### Added
+- **Give unread messages a light background** (Settings, General). Most themes show unread messages only in bold; this tints them slightly, in light and dark themes alike. Off by default, and admins can turn it on for everyone with `mail_list_highlight_unread`. A theme can set `--unread-highlight` to use its own colour
+- **More tracking pixels blocked, and a count of them.** Images from the open-tracking addresses of SendGrid, Amazon SES, HubSpot, Mailjet, Postmark, Constant Contact, ActiveCampaign, Salesforce and others are hidden like tiny images, so "Display external images" or a whitelisted sender no longer loads them, and neither does an image made invisible with `opacity` or sized into a pixel by a `<style>` block. The message view shows how many were blocked
+
+### Fixed
+- Text typed into the Sieve view of the simple filter script was thrown away on save, as that script is always written from its filters. The view is read-only now, and the script popup can convert the simple script to an advanced one and back. Converting to simple keeps the filters the simple editor wrote and warns first when anything else in the script would be lost, so a filter script copied from another account can be pasted into a new advanced script and converted (#259)
+- Inline PGP: a block between other text, such as the lines a web form adds around it, failed with "Not armored text", and decrypted text was read as a MIME message, so form lines like "Name: ..." at the top were taken for headers and the body came out empty. The decrypted text now replaces the block in the body. Decrypt errors also go to the browser console with their stack (#265)
+- Unread counts in the account list were fetched once, 3 to 30 seconds after the page loaded, and never again, so mail that came in later did not show until a reload. They now refresh with the check mail interval. The count of the account you are in no longer goes missing when its INBOX loads before the account list, and the main account shows its count while you are in an additional account
+- PHP 8.5 logged a deprecation notice for `PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT` on every MySQL connection, in core and in the change-password PDO driver. They now use `Pdo\Mysql::ATTR_*` where it exists. Reported by @domoxs (#252)
+- An address book whose CryptKey was locked (sealed with an earlier password) came back empty without an error. It now shows with sync off, and a sync asks for the old password. By @Alphix (#257, #263)
+- A CalDAV URL pointing at one calendar, such as Nextcloud's `.../calendars/user1/personal/`, synced every calendar of the account. Reported by @lvarnava (#260)
+- A reply chain through iPhone Mail and FairEmail showed a row of empty quote folds, one for each empty quote those clients leave behind. Empty quotes are dropped now
+- change-password LDAP driver: the salt was always empty, so `{CRYPT}` stored `*0`, which no password matches, and `{SSHA}` hashed without salt. change-password 2.41. By @Alphix (#261)
+- Auto-collected contacts: a new contact was added for every message to an address written with capitals. By @Alphix (#261)
+- Nextcloud: OpenID Connect auto-login never worked. By @Alphix (#261)
+- IMAP: a search by tag sent the keyword quoted, which strict servers refuse; a literal right after a partial fetch's `<origin>` (GreenMail) failed the fetch; folder rights for non-ASCII folder names came back empty. By @Alphix (#261)
+- Negative spam scores were read as positive, so a clean message could show a high score. By @Alphix (#261)
+- Decrypted PGP/MIME messages with a part that has no blank line after its headers, or no Content-Type, could not be shown. By @Alphix (#261)
+- PGP: a failed verify now shows why, cancelling the passphrase dialog is no longer an error, and verifying again keeps the signed parts. By @Alphix (#261)
+- A forward, edit as new or draft copied the original's detached signature as an attachment. By @Alphix (#261)
+- Editor: a list, quote or indent made from a selection skipped its first and last lines. By @Alphix (#261)
+- "Detect hidden images" hid real images sized in `in` or `em`. By @Alphix (#261)
+- login-gmail and login-oauth2: the callback also works as `?LoginGMail=` and `?LoginOAuth2=` (Pocket ID and others). login-gmail 2.41, login-oauth2 2.4. By @Alphix (#261)
+- A dropped connection during the per-request IMAP login showed as a wrong password, and a send that failed before connecting to SMTP lost its real error. By @Alphix (#261)
+- An additional account added with a name sent mail with the bare address until its identity got a name. By @Alphix (#261)
+- change-password showed "could not save" for every refusal instead of the reason. By @Alphix (#261)
+- avatars: a broken image instead of the identicon in the open message when the avatar failed. avatars 1.30. By @Alphix (#261)
+- A click in the reading pane left the keyboard on the message list. By @Alphix (#261)
+- A BIMI record without a logo gave the whole record as the logo URL. By @Alphix (#261)
+- ics-viewer: the invitation panel did not appear for most invitations. ics-viewer 1.1. By @Alphix (#261)
+- Contacts sync logged an undefined variable when its DAV client could not be made. By @Alphix (#261)
+- PHP 8.5 logged a deprecation for `curl_close()` in cache-redis, change-password-cpanel and change-password-mailcow. By @Alphix (#261)
+- With pcntl loaded, every gpg or openssl process that ended normally was logged as critical. By @Alphix (#261)
+- An unreadable login cookie threw on every request until the next login; it is cleared now. By @Alphix (#261)
+- GnuPG: without `HOME`, the `~/.gnupg` fallback became a relative path. By @Alphix (#261)
+- Calendar: some repeat rules froze the calendar view, looping forever or walking to the year 9999 on every view, and the server worker with it: an hour of 24, zero-padded hours or months, yearly rules by year day or week number with a weekday, and long weekday lists. Rules by the second or minute, which no calendar app makes, are refused, and the event is left out with a warning in the log. A rule that never matches now gives up 100 years ahead. By @Alphix (#271)
+- Calendar: BYMONTH was ignored in daily, weekly and monthly repeat rules, so `FREQ=MONTHLY;BYMONTH=3` showed every month. Such events now show only in the months they name, so existing ones show fewer dates. By @Alphix (#271)
+
+### Changed
+- Settings, Folders: "Hide unsubscribed folders" is now "Manage folder subscription and visibility", with a hint that it shows the eye icon next to each folder and leaves the folders you hide out of the folder list (#266)
+- Removed the unused gpgsm wrapper. By @Alphix (#249)
+- Removed the HestiaCP integration (`integrations/hestiacp`). It came from SnappyMail and never worked: the install script aborted after a successful download, and Hestia only sets up webmail for the clients it ships templates for. The change-password-hestia plugin stays. By @Alphix (#258)
+
 ## 4.8.3 - 2026-12-10
 
 Third release today, and the coffee machine has filed a complaint. @Alphix came back with three more holes, two of them already public through SnappyMail: the GnuPG actions let any logged-in user slip gpg an option of their choice, and proxy-auth believed the `Remote-User` header from anyone who sent one, because its safety check read a setting that does not exist. The third turned a backup restore into a way to install PHP of your own.

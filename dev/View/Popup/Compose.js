@@ -30,7 +30,7 @@ import { AccountUserStore } from 'Stores/User/Account';
 import { FolderUserStore } from 'Stores/User/Folder';
 
 import { PgpUserStore } from 'Stores/User/Pgp';
-import { OpenPGPUserStore } from 'Stores/User/OpenPGP';
+import { OpenPGPUserStore, autocryptPublicKey } from 'Stores/User/OpenPGP';
 import { GnuPGUserStore } from 'Stores/User/GnuPG';
 import { MailvelopeUserStore } from 'Stores/User/Mailvelope';
 //import { OpenPgpImportPopupView } from 'View/Popup/OpenPgpImport';
@@ -244,6 +244,8 @@ class MimePart {
 		return result;
 	}
 }
+
+const isDetachedSignature = mimeType => /^application\/(x-)?(pkcs7|pgp)-signature$/i.test(mimeType || '');
 
 export class ComposePopupView extends AbstractViewPopup {
 	constructor() {
@@ -1079,12 +1081,16 @@ export class ComposePopupView extends AbstractViewPopup {
 					this.aDraftInfo = ['reply', oLastMessage.uid, oLastMessage.folder];
 					this.sInReplyTo = oLastMessage.messageId;
 					this.sReferences = (oLastMessage.references + ' ' + oLastMessage.messageId).trim();
-					oLastMessage.headers().valuesByName('autocrypt').forEach(value => {
-						let autocrypt = new MimeHeaderAutocryptModel(value);
-						if (autocrypt.addr && autocrypt.keydata) {
-							PgpUserStore.hasPublicKeyForEmails([autocrypt.addr])
-							|| PgpUserStore.importKey(autocrypt.pem(), true, true)
-//							|| showScreenPopup(OpenPgpImportPopupView, [autocrypt.pem()])
+					oLastMessage.headers().valuesByName('autocrypt').forEach(async value => {
+						const autocrypt = new MimeHeaderAutocryptModel(value);
+						if (autocrypt.addr && autocrypt.keydata
+						 && !PgpUserStore.hasPublicKeyForEmails([autocrypt.addr])) {
+							// Anyone can write any From, so only a sender whose domain
+							// signed the message (DKIM, as the trusted server saw it)
+							const key = await autocryptPublicKey(autocrypt.pem(), autocrypt.addr,
+								oLastMessage.from.filter(email => 'pass' === email.dkimStatus).map(email => email.email));
+							key && PgpUserStore.importKey(key, true, true);
+//							key && showScreenPopup(OpenPgpImportPopupView, [key])
 						}
 					});
 				} break;
@@ -1468,7 +1474,8 @@ export class ComposePopupView extends AbstractViewPopup {
 			if (reply || [ComposeType.Forward, ComposeType.Draft, ComposeType.EditAsNew].includes(type)) {
 				// item instanceof AttachmentModel
 				message.attachments.forEach(item => {
-					if (!reply || item.isLinked()) {
+					// The original's detached signature signs the original, not this
+					if ((!reply || item.isLinked()) && !isDetachedSignature(item.mimeType)) {
 						const attachment = new ComposeAttachmentModel(
 							item.download,
 							item.fileName,

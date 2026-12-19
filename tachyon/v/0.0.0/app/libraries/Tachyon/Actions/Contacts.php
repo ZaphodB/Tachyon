@@ -20,7 +20,18 @@ trait Contacts
 				}
 				if ($oAccount && $oDriver) {
 					$oDriver->SetEmail($this->GetMainEmail($oAccount));
-					$oDriver->setDAVClientConfig($this->getContactsSyncData($oAccount));
+					try {
+						$oDriver->setDAVClientConfig($this->getContactsSyncData($oAccount));
+					} catch (ClientException $e) {
+						if (\Tachyon\Notifications::CryptKeyError !== $e->getCode()) {
+							throw $e;
+						}
+						// Only the sync password needs the key: the address book is
+						// shown, and sync waits until the key is unlocked again
+						// (DoContactsSync asks for that)
+						\Tachyon\Util\LOG::notice('AddressBook', 'CardDAV sync is off while the CryptKey is locked');
+						$oDriver->setDAVClientConfig(null);
+					}
 				}
 			} catch (\Throwable $e) {
 				\Tachyon\Util\LOG::error('AddressBook', $e->getMessage()."\n".$e->getTraceAsString());
@@ -127,6 +138,9 @@ trait Contacts
 			throw new ClientException(\Tachyon\Notifications::ContactsSyncError, null, 'No AddressBookProvider');
 		}
 		$this->requireDavSync('contacts');
+		// With the CryptKey locked this throws CryptKeyError, which asks the
+		// user to unlock it; the provider above just leaves sync off
+		$this->getContactsSyncData($oAccount);
 		\ignore_user_abort(true);
 		\Tachyon\Util\HTTP\Stream::start(/*$binary = false*/);
 		\Tachyon\Util\HTTP\Stream::JSON(['messsage'=>'start']);
@@ -390,6 +404,37 @@ trait Contacts
 			'contacts_sync',
 			\json_encode($aData)
 		);
+	}
+
+	/**
+	 * The sync settings as AppData shows them, without the password. Only the
+	 * password needs the CryptKey, so a locked key (sealed with an earlier
+	 * password) must not stop the app from loading.
+	 */
+	protected function contactsSyncSettings(\Tachyon\Model\Account $oAccount) : array
+	{
+		try {
+			$aData = $this->getContactsSyncData($oAccount);
+		} catch (ClientException $e) {
+			if (\Tachyon\Notifications::CryptKeyError !== $e->getCode()) {
+				throw $e;
+			}
+			$aData = \json_decode((string) $this->StorageProvider()->Get($oAccount,
+				\Tachyon\Providers\Storage\Enumerations\StorageType::CONFIG,
+				'contacts_sync'
+			), true);
+			if (\is_array($aData) && !isset($aData['Mode'])) {
+				$aData['Mode'] = empty($aData['Enable']) ? 0 : 1;
+			}
+		}
+		$aData = $aData ?: [
+			'Mode' => 0,
+			'Url' => '',
+			'User' => ''
+		];
+		$aData['Password'] = empty($aData['Password']) ? '' : static::APP_DUMMY;
+		unset($aData['PasswordHMAC']);
+		return $aData;
 	}
 
 	protected function getContactsSyncData(\Tachyon\Model\Account $oAccount) : ?array

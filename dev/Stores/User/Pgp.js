@@ -14,6 +14,10 @@ import Remote from 'Remote/User/Fetch';
 
 export const
 	BEGIN_PGP_MESSAGE = '-----BEGIN PGP MESSAGE-----',
+
+	// An inline block may sit between other text, such as a form's own lines
+	armoredMessage = text =>
+		text.match(/-----BEGIN PGP MESSAGE-----[\s\S]+?-----END PGP MESSAGE-----/)?.[0],
 //	BEGIN_PGP_SIGNATURE = '-----BEGIN PGP SIGNATURE-----',
 //	BEGIN_PGP_SIGNED = '-----BEGIN PGP SIGNED MESSAGE-----',
 //	BEGIN_PGP_PUBLIC_KEY = '-----BEGIN PGP PUBLIC KEY BLOCK-----',
@@ -87,8 +91,8 @@ export const
 		}
 
 		async decrypt(message) {
-			const armoredText = message.plain();
-			if (!this.isEncrypted(armoredText)) {
+			const armoredText = armoredMessage(message.plain());
+			if (!armoredText) {
 				throw Error('Not armored text');
 			}
 
@@ -110,16 +114,20 @@ export const
 		async verify(message) {
 			const signed = message.pgpSigned(),
 				sender = message.from[0].email;
-			if (signed) {
+			if (signed) try {
 				// OpenPGP only when inline, else we must download the whole message
 				if (!signed.sigPartId && OpenPGPUserStore.hasPublicKeyForEmails([sender])) {
-					return OpenPGPUserStore.verify(message);
+					return await OpenPGPUserStore.verify(message);
 				}
 				if (GnuPGUserStore.hasPublicKeyForEmails([sender])) {
-					return GnuPGUserStore.verify(message);
+					return await GnuPGUserStore.verify(message);
 				}
 				// Mailvelope can't
 				// https://github.com/mailvelope/mailvelope/issues/434
+			} catch (e) {
+				// Shown in the message view rather than lost as an unhandled rejection
+				console.error(e);
+				return { fingerprint: null, success: false, error: e.message || String(e) };
 			}
 		}
 

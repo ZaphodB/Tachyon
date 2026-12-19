@@ -387,7 +387,6 @@
     "TITLE_CREATE": "Buat Skrip",
     "TITLE_EDIT": "Ubah Skrip",
     "BUTTON_ADD_FILTER": "Tambah Filter",
-    "BUTTON_RAW_SCRIPT": "Gunakan Skrip Kustom Pengguna",
     "CAPABILITY_LABEL": "Kemampuan (Capabilities)",
     "CHANGES_NEED_TO_BE_SAVED_DESC": "Perubahan ini perlu disimpan ke server."
   },
@@ -549,7 +548,6 @@
     "HELP_DELETE_FOLDER": "Hapus folder",
     "HELP_SHOW_HIDE_FOLDER": "Tampilkan/sembunyikan folder",
     "HELP_CHECK_FOR_NEW_MESSAGES": "Periksa pesan baru",
-    "HIDE_UNSUBSCRIBED": "Sembunyikan folder yang tidak dilanggani",
     "UNHIDE_KOLAB_FOLDERS": "Tampilkan folder Kolab",
     "TYPE_CALENDAR": "Kalender",
     "TYPE_CONFIGURATION": "Konfigurasi",

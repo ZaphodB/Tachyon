@@ -24,11 +24,22 @@ import Remote from 'Remote/User/Fetch';
 
 import { MimeToMessage } from 'Mime/Utils';
 
-import { PgpUserStore } from 'Stores/User/Pgp';
+import { PgpUserStore, armoredMessage } from 'Stores/User/Pgp';
 import { IdentityUserStore } from 'Stores/User/Identity';
 import { Passphrases } from 'Storage/Passphrases';
 
 const
+	// OpenPGP.js hands over one character per byte, GnuPG a decoded string.
+	// Only the first is valid UTF-8 once taken as bytes, unless both are ASCII.
+	utf8Text = data => {
+		try {
+			return [...data].some(c => c.charCodeAt(0) > 0xFF) ? data
+				: new TextDecoder('utf-8', {fatal: true}).decode(Uint8Array.from(data, c => c.charCodeAt(0)));
+		} catch {
+			return data;
+		}
+	},
+
 	PreviewHTML = `<html>
 <head>
 	<meta charset="utf-8">
@@ -172,6 +183,7 @@ export class MessageModel extends AbstractModel {
 			hasImages: false,
 			hasExternals: false,
 			hasTracking: false,
+			trackingPixels: 0,
 
 			encrypted: false,
 
@@ -467,6 +479,7 @@ export class MessageModel extends AbstractModel {
 				this.hasExternals(result.hasExternals);
 				this.hasImages(!!result.hasExternals);
 				this.hasTracking(!!result.tracking);
+				this.trackingPixels(result.trackingPixels);
 				this.linkedData(result.linkedData);
 				body.innerHTML = result.html;
 				if (!this.isSpam && FolderUserStore.spamFolder() != this.folder) {
@@ -487,6 +500,7 @@ export class MessageModel extends AbstractModel {
 					)
 				);
 				this.hasImages(false);
+				this.trackingPixels(0);
 			}
 			body.classList.toggle('html', html);
 			body.classList.toggle('plain', !html);
@@ -660,17 +674,27 @@ export class MessageModel extends AbstractModel {
 			}
 			oMessage.pgpDecrypted(true);
 			if (result.data) {
-				MimeToMessage(result.data, oMessage);
+				// PGP/MIME holds a MIME entity. Inline PGP holds plain text, and
+				// parsing it as MIME took form lines like "Name: ..." for headers
+				if (/^content-type:/im.test(result.data.split(/\r?\n\r?\n/, 1)[0])) {
+					MimeToMessage(result.data, oMessage);
+				} else {
+					const plain = oMessage.plain();
+					oMessage.plain(plain.replace(armoredMessage(plain), () => utf8Text(result.data)));
+					oMessage.html('');
+				}
 				oMessage.html() ? oMessage.viewHtml() : oMessage.viewPlain();
 				if (result.signatures?.length) {
 					oMessage.pgpSigned({
 						signatures: result.signatures,
-						success: !!result.signatures.length
+						success: !!result.signaturesVerified
 					});
 				}
 			}
 		})
 		.catch(e => {
+			// The stack goes to the console, the message only shows the text
+			console.error(e);
 			data.error = e.message;
 		})
 		.finally(() => {
@@ -682,7 +706,12 @@ export class MessageModel extends AbstractModel {
 		const oMessage = this;
 		PgpUserStore.verify(oMessage).then(result => {
 			if (result) {
-				oMessage.pgpSigned(result);
+				// Keep partId, sigPartId and micAlg for another verify
+				oMessage.pgpSigned({
+					...oMessage.pgpSigned(),
+					error: null,
+					...result
+				});
 			} else {
 				alert('Verification failed or no valid public key found');
 			}

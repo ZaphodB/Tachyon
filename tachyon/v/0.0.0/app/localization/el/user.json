@@ -398,7 +398,6 @@
 		"TITLE_CREATE": "Create Script",
 		"TITLE_EDIT": "Edit Script",
 		"BUTTON_ADD_FILTER": "Add a Filter",
-		"BUTTON_RAW_SCRIPT": "Use Custom User Script",
 		"CAPABILITY_LABEL": "Capabilities",
 		"CHANGES_NEED_TO_BE_SAVED_DESC": "These changes need to be saved to the server."
 	},
@@ -560,7 +559,6 @@
 		"HELP_DELETE_FOLDER": "Delete folder",
 		"HELP_SHOW_HIDE_FOLDER": "Show/hide folder",
 		"HELP_CHECK_FOR_NEW_MESSAGES": "Check for new messages",
-		"HIDE_UNSUBSCRIBED": "Hide unsubscribed folders",
 		"UNHIDE_KOLAB_FOLDERS": "Unhide Kolab folders",
 		"TYPE_CALENDAR": "Calendar",
 		"TYPE_CONFIGURATION": "Configuration",

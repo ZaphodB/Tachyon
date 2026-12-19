@@ -386,7 +386,6 @@
 		"TITLE_CREATE": "创建脚本",
 		"TITLE_EDIT": "编辑脚本",
 		"BUTTON_ADD_FILTER": "添加筛选条件",
-		"BUTTON_RAW_SCRIPT": "使用自定义脚本",
 		"CAPABILITY_LABEL": "能力",
 		"CHANGES_NEED_TO_BE_SAVED_DESC": "这些更改需要保存。"
 	},
@@ -549,7 +548,6 @@
 		"HELP_DELETE_FOLDER": "删除文件夹",
 		"HELP_SHOW_HIDE_FOLDER": "显示/隐藏文件夹",
 		"HELP_CHECK_FOR_NEW_MESSAGES": "检查/不检查新邮件",
-		"HIDE_UNSUBSCRIBED": "隐藏未订阅的文件夹",
 		"UNHIDE_KOLAB_FOLDERS": "取消隐藏 Kolab 文件夹",
 		"TYPE_CALENDAR": "日历",
 		"TYPE_CONFIGURATION": "配置",

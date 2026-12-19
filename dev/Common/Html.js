@@ -3,6 +3,20 @@ import { forEachObjectEntry, isArray, pInt } from 'Common/Utils';
 import { SettingsUserStore } from 'Stores/User/Settings';
 
 const
+	/**
+	 * A CSS length in pixels, to spot 1x1 tracking images: '2in' or '1.5em' are
+	 * not 2 and 1 pixels. em and rem count at a 16px font, vw and the like at a
+	 * 320px viewport; a percentage other than 0, or anything else, as large.
+	 */
+	cssPixels = value => {
+		const m = String(value).trim().toLowerCase().match(/^(-?\d*\.?\d+)\s*([a-z%]*)$/),
+			units = { '': 1, px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16,
+				em: 16, rem: 16, ex: 8, ch: 8, vw: 3.2, vh: 3.2, vmin: 3.2, vmax: 3.2 },
+			n = m ? parseFloat(m[1]) : NaN;
+		return isNaN(n) ? Infinity
+			: ('%' === m[2] ? (n ? Infinity : 0) : (m[2] in units ? n * units[m[2]] : Infinity));
+	},
+
 	tmpl = createElement('template'),
 
 	turndown = new TurndownService(),
@@ -48,6 +62,13 @@ const
 	],
 
 	blockquoteSwitcher = () => {
+		// A reply chain through iPhone Mail and FairEmail leaves empty quotes
+		// behind, and each one became an empty fold
+		tmpl.content.querySelectorAll('blockquote').forEach(node =>
+			node.textContent.trim()
+			|| node.querySelector('img,video,audio,svg,hr,table,iframe,object')
+			|| node.remove()
+		);
 		SettingsUserStore.collapseBlockquotes() &&
 //		tmpl.content.querySelectorAll('blockquote').forEach(node => {
 		[...tmpl.content.querySelectorAll('blockquote')].reverse().forEach(node => {
@@ -65,6 +86,38 @@ const
 	email = /(^|\r|\n|\p{C}\p{Z})((?:[^"(),.:;<>@[\]\\\p{C}\p{Z}]+(?:\.[^"(),.:;<>@[\]\\\p{C}\p{Z}]+)*|"(?:\\?[^"\\\p{C}\p{Z}])*")@[^@\p{C}\p{Z}]+[^@\p{C}\p{Z}.])/gui,
 	// rfc3966
 	tel = /(tel:(\+[0-9().-]+|[0-9*#().-]+(;phone-context=\+[0-9+().-]+)?))/g,
+
+	/**
+	 * Addresses that only count opens, never a picture anyone sees, so an image
+	 * from one is hidden whatever its size. Paths are kept narrow: a whole host
+	 * would also hide the real images some newsletter services serve from it.
+	 */
+	openTrackers = [
+		/email\.microsoftemail\.com\/open/i,
+		/github\.com\/notifications\/beacon\//i,
+		/\/track\/open/i, // mandrillapp.com list-manage.com
+		/google-analytics\.com/i,
+		/\/wf\/open\?upn=/i, // SendGrid
+		/\/I0\/[0-9a-f]{16}-[0-9a-f]{8}-/i, // Amazon SES (awstrack.me)
+		/\.mjt\.lu\/oo\//i, // Mailjet
+		/pstmrk\.it\/open/i, // Postmark
+		/\/on\.jsp\?/i, // Constant Contact (rs6.net)
+		/\/e2t\/(o|to)\//i, // HubSpot
+		/t\.hubspotemail\.net/i,
+		/convertkit-mail\d?\.com\/o\//i,
+		/\/lt\.php\?.*\bl=open/i, // ActiveCampaign
+		/openrate\.aweber\.com/i,
+		/\.sparkpostmail\d*\.com\/q\//i,
+		/\/open\.aspx\?/i, // Salesforce Marketing Cloud (exct.net)
+		/sailthru\.com\/trk/i,
+		/\/tools\/emails\/open\//i, // Shopify
+		/emltrk\.com/i, // Litmus
+		/mailtrack\.io\/trace\/mail\/|mltrk\.io\/pixel\//i,
+		/mailstat\.us\/tr/i, // Boomerang
+		/t\.yesware\.com/i,
+		/mailfoogae\.appspot\.com/i, // Streak
+		/r\.superhuman\.com/i
+	],
 
 	// Strip tracking
 	/** TODO: implement other url strippers like from
@@ -223,6 +276,31 @@ const
 		}
 
 		return css;
+	},
+
+	/**
+	 * The images a <style> block sizes or fades into a tracking pixel, read
+	 * whether styles are allowed or not. Rules in @media blocks are left out:
+	 * they size images for one screen or another on purpose.
+	 */
+	cssPixelImages = root => {
+		const images = new Set(), style = createElement('i').style;
+		root.querySelectorAll('style').forEach(block =>
+			parseCSS(block.textContent).forEach(rule => {
+				style.cssText = rule.rules || '';
+				if ((style.width && 2 > cssPixels(style.width))
+				 || (style.height && 2 > cssPixels(style.height))
+				 || (style.maxWidth && 3 > cssPixels(style.maxWidth))
+				 || (style.maxHeight && 3 > cssPixels(style.maxHeight))
+				 || (style.opacity && 0.01 > parseFloat(style.opacity))
+				) try {
+					root.querySelectorAll(rule.selector).forEach(el => 'IMG' === el.tagName && images.add(el));
+				} catch {
+					// A selector this browser does not know
+				}
+			})
+		);
+		return images;
 	};
 
 export const
@@ -249,6 +327,7 @@ export const
 			result = {
 				hasExternals: false,
 				tracking: false,
+				trackingPixels: 0,
 				linkedData: []
 			},
 
@@ -373,6 +452,9 @@ export const
 			&& replaceWithChildren(oElement)
 		);
 
+		// Before the classes the rules match on are renamed or dropped
+		const cssPixelImgs = cssPixelImages(tmpl.content);
+
 		tmpl.content.querySelectorAll(
 			':not('+allowedTags+'),a:empty,span:empty'
 			+ (0 < bqLevel ? ',' + (new Array(1 + bqLevel).fill('blockquote').join(' ')) : '')
@@ -445,6 +527,8 @@ export const
 //			 || (oStyle.maxWidth && 1 > parseFloat(oStyle.maxWidth)
 //			 || ('0' === oStyle.opacity
 			) {
+				// A hidden remote image can only be there to count the open
+				'IMG' === name && httpre.test(oElement.getAttribute('src') || '') && ++result.trackingPixels;
 				oElement.remove();
 				return;
 			}
@@ -480,6 +564,13 @@ export const
 			}
 
 			let value;
+
+			// A name makes the element a named property of document (img, form,
+			// embed, object) or window (a), and those hide the app's own, such
+			// as document.createElement, while the message is shown. Prefixed
+			// like the classes, it can't hit anything the app uses.
+			value = getAttribute('name');
+			value && !value.startsWith('msg-') && setAttribute('name', 'msg-' + value);
 
 //			if ('TABLE' === name || 'TD' === name || 'TH' === name) {
 			if (!oStyle.backgroundImage) {
@@ -565,21 +656,19 @@ export const
 							}
 						}
 						else if (detectHiddenImages
-							&& ((oStyle.maxHeight && 3 > pInt(oStyle.maxHeight)) // TODO: issue with 'in'
-								|| (oStyle.maxWidth && 3 > pInt(oStyle.maxWidth)) // TODO: issue with 'in'
-								|| (oStyle.width && 2 > pInt(oStyle.width))
-								|| [
-									'email.microsoftemail.com/open',
-									'github.com/notifications/beacon/',
-									'/track/open', // mandrillapp.com list-manage.com
-									'google-analytics.com'
-								].filter(uri => value.toLowerCase().includes(uri)).length
+							&& ((oStyle.maxHeight && 3 > cssPixels(oStyle.maxHeight))
+								|| (oStyle.maxWidth && 3 > cssPixels(oStyle.maxWidth))
+								|| (oStyle.width && 2 > cssPixels(oStyle.width))
+								|| openTrackers.some(re => re.test(value))
+								|| cssPixelImgs.has(oElement)
+								// Invisible, yet a browser still loads it
+								|| (oStyle.opacity && 0.01 > parseFloat(oStyle.opacity))
 						)) {
 							skipStyle = true;
 							oStyle.display = 'none';
 	//						setAttribute('style', 'display:none');
 							setAttribute('data-x-src-hidden', value);
-	//						result.tracking = true;
+							++result.trackingPixels;
 						}
 						else if (httpre.test(value))
 						{

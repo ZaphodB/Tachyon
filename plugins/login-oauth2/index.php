@@ -14,8 +14,8 @@ class LoginOAuth2Plugin extends \Tachyon\Plugins\AbstractPlugin
 {
 	const
 		NAME     = 'OAuth2',
-		VERSION  = '2.2',
-		RELEASE  = '2026-11-21',
+		VERSION  = '2.4',
+		RELEASE  = '2026-12-11',
 		REQUIRED = '2.36.1',
 		CATEGORY = 'Login',
 		DESCRIPTION = 'IMAP, Sieve & SMTP login using RFC 7628 OAuth2, for any provider';
@@ -113,8 +113,13 @@ class LoginOAuth2Plugin extends \Tachyon\Plugins\AbstractPlugin
 		];
 	}
 
-	public function httpPaths(array $aPaths) : void
+	public function httpPaths(array &$aPaths) : void
 	{
+		// "?LoginOAuth2=&code=…" is "?LoginOAuth2&code=…": some OpenID Connect providers
+		// rebuild the redirect URI that way, and the part hook was not found
+		if (!empty($aPaths[0]) && 'LoginOAuth2=' === $aPaths[0]) {
+			$aPaths[0] = 'LoginOAuth2';
+		}
 		if (!empty($aPaths[0]) && 'LoginOAuth2' === $aPaths[0]) {
 			$oConfig = \Tachyon\Api::Config();
 			$oConfig->Set('security', 'secfetch_allow',
@@ -365,6 +370,16 @@ class LoginOAuth2Plugin extends \Tachyon\Plugins\AbstractPlugin
 		$aInfo = $aInfo['result'];
 		if (!\is_array($aInfo)) {
 			throw new \RuntimeException('Userinfo did not return an object');
+		}
+
+		// An address the provider says it has not verified is whatever the user
+		// typed into their profile there, someone else's included. Refused
+		// rather than passed over, so a self-chosen user name below does not
+		// stand in for it.
+		if (isset($aInfo['email']) && \array_key_exists('email_verified', $aInfo)
+		 && !\filter_var($aInfo['email_verified'], \FILTER_VALIDATE_BOOLEAN)
+		) {
+			throw new \RuntimeException('Userinfo says the email address is not verified');
 		}
 
 		$sEmail = '';

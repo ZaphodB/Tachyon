@@ -5,6 +5,7 @@
 import ko from 'ko';
 
 import { arrayLength } from 'Common/Utils';
+import { encodeHtml } from 'Common/Html';
 
 import Remote from 'Remote/User/Fetch';
 
@@ -29,7 +30,7 @@ const
 		}
 		const key = privateKey.id,
 			pass = await Passphrases.ask(privateKey,
-				'OpenPGP.js key<br>' + key + ' ' + privateKey.emails[0],
+				'OpenPGP.js key<br>' + encodeHtml(key + ' ' + privateKey.emails[0]),
 				'CRYPTO/'+btnTxt
 			);
 		if (pass) {
@@ -148,6 +149,36 @@ class OpenPgpKeyModel {
 	}
 */
 }
+
+/**
+ * openpgp.verify() and openpgp.decrypt() list a signature whether or not it
+ * checks out: its verified promise says, true or rejected. All have to.
+ */
+export const signaturesVerified = async signatures => {
+	const results = await Promise.allSettled((signatures || []).map(signature => signature.verified));
+	return 0 < results.length && results.every(entry => 'fulfilled' === entry.status && true === entry.value);
+};
+
+/**
+ * The key from an Autocrypt header that may be imported, armored, or nothing.
+ * The import happens without asking, so it takes only a public key, only
+ * from the sender the header names, and only when every user ID carries that
+ * address. Otherwise any sender could plant a key for someone else's address,
+ * or a private key.
+ */
+export const autocryptPublicKey = async (armoredKey, addr, senders) => {
+	const ascii = email => IDN.toASCII(email || '').toLowerCase();
+	addr = ascii(addr);
+	if (addr && loaded() && senders.some(email => ascii(email) == addr)) try {
+		const key = await openpgp.readKey({armoredKey});
+		if (!key.isPrivate() && key.users.length
+		 && key.users.every(user => ascii(user.userID?.email) == addr)) {
+			return key.armor();
+		}
+	} catch (e) {
+		console.error(e);
+	}
+};
 
 export const OpenPGPUserStore = new class {
 	constructor() {
@@ -290,6 +321,7 @@ export const OpenPGPUserStore = new class {
 					text += String.fromCharCode.apply(null, result.data.subarray(j, j + 0x8000));
 				}
 				result.data = text;
+				result.signaturesVerified = await signaturesVerified(result.signatures);
 				return result;
 			}
 		} catch (err) {
@@ -317,7 +349,7 @@ export const OpenPGPUserStore = new class {
 			} else {
 				response = { Result: { text: message.plain(), signature: null } };
 			}
-			if (response) {
+			if (response?.Result) {
 				const signature = response.Result.signature
 					? await openpgp.readSignature({ armoredSignature: response.Result.signature })
 					: null;
@@ -333,7 +365,7 @@ export const OpenPGPUserStore = new class {
 				});
 				return {
 					fingerprint: publicKey.fingerprint,
-					success: result && !!result.signatures.length
+					success: await signaturesVerified(result?.signatures)
 				};
 			}
 		}

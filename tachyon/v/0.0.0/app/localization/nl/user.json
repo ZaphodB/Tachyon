@@ -386,7 +386,6 @@
     "TITLE_CREATE": "Script toevoegen",
     "TITLE_EDIT": "Script aanpassen",
     "BUTTON_ADD_FILTER": "Filter toevoegen",
-    "BUTTON_RAW_SCRIPT": "Maak een custom script",
     "CAPABILITY_LABEL": "Mogelijkheden",
     "CHANGES_NEED_TO_BE_SAVED_DESC": "Wijzigingen moeten nog opgeslagen worden op de server."
   },
@@ -548,7 +547,6 @@
     "HELP_DELETE_FOLDER": "Verwijder map",
     "HELP_SHOW_HIDE_FOLDER": "Toon/verberg map",
     "HELP_CHECK_FOR_NEW_MESSAGES": "Controleer op nieuwe berichten",
-    "HIDE_UNSUBSCRIBED": "Verberg niet geabonneerde mappen",
     "UNHIDE_KOLAB_FOLDERS": "Toon Kolab mappen",
     "TYPE_CALENDAR": "Kalender",
     "TYPE_CONFIGURATION": "Configuratie",

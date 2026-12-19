@@ -386,7 +386,6 @@
     "TITLE_CREATE": "Criar script",
     "TITLE_EDIT": "Editar script",
     "BUTTON_ADD_FILTER": "Adicionar um filtro",
-    "BUTTON_RAW_SCRIPT": "Usar um script de utilizador personalizado",
     "CAPABILITY_LABEL": "Capacidades",
     "CHANGES_NEED_TO_BE_SAVED_DESC": "Estas alterações têm que ser guardadas no servidor."
   },
@@ -548,7 +547,6 @@
     "HELP_DELETE_FOLDER": "Eliminar pasta",
     "HELP_SHOW_HIDE_FOLDER": "Mostrar/ocultar pasta",
     "HELP_CHECK_FOR_NEW_MESSAGES": "Procurar novas mensagens",
-    "HIDE_UNSUBSCRIBED": "Esconder pastas não subscritas",
     "UNHIDE_KOLAB_FOLDERS": "Tonar pastas Kolab visíveis",
     "TYPE_CALENDAR": "Calendário",
     "TYPE_CONFIGURATION": "Configuração",

@@ -546,13 +546,23 @@ class Actions
 					\trim($this->oConfig->Get('cache', 'path', '')) ?: APP_PRIVATE_DATA . 'cache'
 				);
 			}
-			$oDriver->setPrefix($sKey);
+			$oDriver->setPrefix(static::cachePrefix($sKey));
 
 			$this->aCachers[$sIndexKey]->SetDriver($oDriver);
 			$this->aCachers[$sIndexKey]->SetCacheIndex($this->oConfig->Get('cache', 'fast_cache_index', ''));
 		}
 
 		return $this->aCachers[$sIndexKey];
+	}
+
+	/**
+	 * The cache drivers keep only [a-zA-Z0-9_] of the prefix, so a.b@example.com
+	 * and a-b@example.com shared one cache. A hash of the exact address keeps
+	 * them apart.
+	 */
+	protected static function cachePrefix(string $sEmail): string
+	{
+		return '' === $sEmail ? '' : $sEmail . '_' . \substr(\sha1($sEmail), 0, 12);
 	}
 
 	public function Plugins(): Plugins\Manager
@@ -668,6 +678,7 @@ class Actions
 						'listShowEmail' => (bool) $oConfig->Get('defaults', 'mail_list_show_email', false),
 						'listShowAuth' => (bool) $oConfig->Get('defaults', 'mail_list_show_auth', false),
 						'listShowSpam' => (bool) $oConfig->Get('defaults', 'mail_list_show_spam', false),
+						'listHighlightUnread' => (bool) $oConfig->Get('defaults', 'mail_list_highlight_unread', false),
 						'MessagesPerPage' => static::messagesPerPageDefault($oConfig),
 						/**
 						 * The ceiling the user may choose, sent so the input can
@@ -725,14 +736,8 @@ class Actions
 				);
 
 				if ($aResult['contactsAllowed'] && $oConfig->Get('contacts', 'allow_sync', false)) {
-					$aData = $this->getContactsSyncData($oAccount) ?: [
-						'Mode' => 0,
-						'Url' => '',
-						'User' => ''
-					];
-					$aData['Password'] = empty($aData['Password']) ? '' : static::APP_DUMMY;
+					$aData = $this->contactsSyncSettings($oAccount);
 					$aData['Interval'] = \max(20, \min(320, (int) $oConfig->Get('contacts', 'sync_interval', 20)));
-					unset($aData['PasswordHMAC']);
 					$aResult['ContactsSync'] = $aData;
 				}
 
@@ -802,6 +807,7 @@ class Actions
 					$aResult['listShowEmail'] = (bool)$oSettings->GetConf('listShowEmail', $aResult['listShowEmail']);
 					$aResult['listShowAuth'] = (bool)$oSettings->GetConf('listShowAuth', $aResult['listShowAuth']);
 					$aResult['listShowSpam'] = (bool)$oSettings->GetConf('listShowSpam', $aResult['listShowSpam']);
+					$aResult['listHighlightUnread'] = (bool)$oSettings->GetConf('listHighlightUnread', $aResult['listHighlightUnread']);
 					$aResult['ContactsAutosave'] = (bool)$oSettings->GetConf('ContactsAutosave', $aResult['ContactsAutosave']);
 					$aResult['ContactsHideNoEmail'] = (bool)$oSettings->GetConf('ContactsHideNoEmail', $aResult['ContactsHideNoEmail']);
 					$aResult['calendarWeekNumbers'] = (bool)$oSettings->GetConf('calendarWeekNumbers', $aResult['calendarWeekNumbers']);
@@ -1128,7 +1134,12 @@ class Actions
 		if ($oAccount && !$this->ImapClient()->IsLoggined()) {
 			try {
 				$oAccount->ImapConnectAndLogin($this->oPlugins, $this->ImapClient(), $this->oConfig);
-			} catch (\MailSo\Net\Exceptions\ConnectionException $oException) {
+			} catch (\MailSo\Net\Exceptions\ConnectionException
+				| \MailSo\Net\Exceptions\SocketReadException
+				| \MailSo\Net\Exceptions\SocketReadTimeoutException
+				| \MailSo\Net\Exceptions\SocketWriteException $oException
+			) {
+				// A connection dropped during the login is not a wrong password
 				throw new Exceptions\ClientException(Notifications::ConnectionError, $oException);
 			} catch (\Throwable $oException) {
 				throw new Exceptions\ClientException(Notifications::AuthError, $oException);
